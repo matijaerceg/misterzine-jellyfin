@@ -76,6 +76,10 @@ what it does to your library or your MiSTer.
   limited to lower widths; see [playback details](docs/PLAYBACK.md).
 - Pause, seeking, audio and subtitle track choice, skip intro and credits,
   autoplay and shuffle.
+- In beta, with **Options > Show beta features** on: playback and shuffle of
+  saved Jellyfin video playlists, and a play queue for movies and episodes.
+  Add a title to watch next, change the order, or stop to browse and resume
+  the queue where you left off.
 - Plain text subtitles drawn by the app in three sizes, without a transcode;
   ASS/SSA and picture subtitles burned into the picture by the server. A surround downmix
   boost with peak limiting.

@@ -93,9 +93,11 @@ address stays for the next sign-in.
   ending in a **See all** tile that opens the library newest first. A library
   hidden in Options has no row.
 - The menu lists Home, Search, the movie and TV libraries, Options and Exit to
-  MiSTer menu. A long list of libraries scrolls, and the menu opens on the
-  library visited last. Other library types (music, photos, mixed) are not
-  listed.
+  MiSTer menu. With **Show beta features** on (see Options), **Playlists**
+  follows Search, and **Queue** appears after it when you have queued a title
+  or there is a lineup from a season, shuffle or playlist. A long list of
+  libraries scrolls, and the menu opens on the library visited last. Other
+  library types (music, photos, mixed) are not listed.
 - A library opens as a wall of posters, four across (six with the 16:9
   Display Shape), with tabs above: **A to Z**, **Added**, **Released**,
   **Continue** (the library's items in progress), **Folders** and, once the
@@ -132,6 +134,48 @@ address stays for the next sign-in.
   and without hidden libraries. Right from the keyboard's last column, or
   **Results**, moves to the list; Left returns. With nothing typed the list
   holds the last six searches. Back clears the query, then leaves.
+- Playlists and the queue are in beta: the next four entries, and the
+  queue list during playback, apply with **Options > Show beta features**
+  on. With it off the app has no playlist or queue entries, and playback
+  works as it did before them.
+- **Playlists** opens the signed-in Jellyfin user's saved video playlists.
+  Music playlists are not listed. Open one to see its movies and episodes in
+  Jellyfin's order; entries the app cannot play, such as trailers, are left out.
+  Choose **Play all**, **Shuffle**, or press OK on a title to play from there.
+  Each title starts at the beginning. **Prev** and **Next** follow the
+  playing order. At the end of a title the next one starts without the episode
+  countdown, even with **Autoplay next episode** off. Stopping returns to the
+  playlist with **Resume playlist** selected. Its timestamp and title show
+  where OK will resume, including after you leave and reopen the playlist.
+  For a long playlist name, Right shows the full name and Back returns to
+  the same selection. The 4:3 setting applies to the titles shown and played,
+  and changing it removes newly hidden titles from the temporary queue.
+  Jellyfin does not say which library a playlist entry belongs to, so a
+  library hidden in Options does not hide its titles here. The saved
+  playlist stays intact.
+- On a movie or episode page, choose **Add to queue** to start a lineup.
+  If your first pick is the movie you just stopped, it keeps your place.
+  **View queue** is then selected. Press OK to see it, or Back to keep
+  browsing. With a lineup already built, **Queue...** offers **Add to queue**
+  first and **Play next** second. Add keeps your picks in the order you
+  chose them, ahead of automatic season episodes. For a playlist or shuffled
+  show it appends to the end. You can add the same title more than once.
+- Open **View queue** on a title page or **Queue** in the main menu. Press
+  OK on **Start queue** to watch. Select an upcoming title to move it,
+  remove it or play from there. **Clear queue** asks for confirmation.
+  After stopping, OK on the marked title resumes at its displayed time.
+  If a new video fails to start, the previous queue and stop point stay
+  available. If a video finishes and the next one fails to start, you can
+  retry or remove that next video.
+- **Play** or **Resume** on the current queued title's own page also keeps
+  the lineup. Resume uses the version you stopped unless you choose another
+  on the title's **Version** row. If you choose a different title while
+  you have picks waiting, **Play now and keep queue** plays that title and then
+  returns to the film or episode you interrupted, at its saved time. If
+  the chosen title was already coming up, its next copy moves forward.
+  Starting another playlist or show shuffle offers to keep or replace the
+  current queue. Queue edits leave your saved Jellyfin playlist intact. Finishing
+  the last title, switching user or server, or exiting the app clears the queue.
 - A movie's page holds **Play** (or **Resume from** and **Play from the
   start**), **Mark watched** or **Mark unwatched**, **Audio** when there is
   more than one track, and **Subtitles** when there are any. When the summary
@@ -207,6 +251,13 @@ address stays for the next sign-in.
   **Crop**, for every picture, **Downmix boost** and **Subtitle size** (see
   Display setup, Sound and Subtitles), each applied as soon as it changes,
   then:
+  - **View queue** (with **Show beta features** on, when there is a lineup)
+    shows what's playing and lets you jump to another title.
+    You can also press Down on the unobstructed video to open it directly.
+    With the playback controls showing, press Down twice. Up and Down select
+    a title, and Left and Right move a page. The playing position stays at
+    the top as you browse. OK starts the selected title. Back returns to the
+    video or to More, whichever you opened the queue from.
   - **Autoplay next**, for an episode: On or Off with Left, Right or OK. It is
     the Options setting, saved at once, and decides this playback's end.
   - **Direct play**: On or Off with Left, Right or OK. It is the Options
@@ -289,6 +340,11 @@ Options lists, in groups:
   **Menu dim after** (**Screensaver dim after** with a saver), which shows
   with or without a code; **Random tab in libraries** (see Controls); and
   **Home logo**.
+- **Show beta features**: turns on the features still in beta, and shows
+  their rows marked BETA. At the moment these are **Playlists** and the
+  play queue (see Controls), which need no code; turning it off clears the
+  queue. It has nothing to do with codes: the supporter extras are unlocked
+  by a MisterZine code, separately.
 - **Switch user** (see Signing in), once signed in, and **Sign out**, with the
   user's name.
 - **Updates**, which says when an update is downloading, ready or available,
