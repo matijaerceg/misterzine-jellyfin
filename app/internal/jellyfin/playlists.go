@@ -13,12 +13,14 @@ const playlistFields = listFields
 
 // VideoPlaylists lists the signed-in user's video playlists (GET /Items
 // with includeItemTypes=Playlist), by name. A playlist says what it holds
-// in MediaType; music playlists are left out.
+// in MediaType; the ones that name another kind (music, photos, books) are
+// left out. One with no kind, or Unknown, is listed: its entries are
+// filtered to the movies and episodes anyway.
 func (c *Client) VideoPlaylists(ctx context.Context) ([]*Item, error) {
 	q := url.Values{"includeItemTypes": {"Playlist"}, "recursive": {"true"}, "sortBy": {"SortName"},
 		"fields": {"SortName,Overview,ChildCount,RecursiveItemCount"}}
 	return c.orderedItems(ctx, "/Items", q, func(x *dto) *Item {
-		if x.Type != "Playlist" || !strings.EqualFold(x.MediaType, "Video") || x.ID == "" {
+		if x.Type != "Playlist" || x.ID == "" || !videoPlaylistKind(x.MediaType) {
 			return nil
 		}
 		it := x.item()
@@ -26,6 +28,10 @@ func (c *Client) VideoPlaylists(ctx context.Context) ([]*Item, error) {
 		it.Leaves = x.ChildCount
 		return it
 	})
+}
+
+func videoPlaylistKind(mediaType string) bool {
+	return mediaType == "" || strings.EqualFold(mediaType, "Video") || strings.EqualFold(mediaType, "Unknown")
 }
 
 // PlaylistItems lists a playlist's movies and episodes (GET

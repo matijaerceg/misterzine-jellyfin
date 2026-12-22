@@ -38,12 +38,13 @@ func TestVideoPlaylists(t *testing.T) {
 				{"Id":"pl-11","Type":"Playlist","MediaType":"Video","Name":"Caf\u00e9 Night","ChildCount":17,"RunTimeTicks":25920000000000,"ImageTags":{"Primary":"tag11"}},
 				{"Id":"pl-12","Type":"Playlist","MediaType":"Audio","Name":"Road Songs"},
 				{"Id":"pl-13","Type":"Playlist","Name":"No media type"}
-			],"TotalRecordCount":5}`)
+			],"TotalRecordCount":6}`)
 		case "3":
 			io.WriteString(w, `{"Items":[
 				{"Id":"box-1","Type":"BoxSet","MediaType":"Video","Name":"Not a playlist"},
-				{"Id":"pl-14","Type":"Playlist","MediaType":"video","Name":"Recent Shorts"}
-			],"TotalRecordCount":5}`)
+				{"Id":"pl-14","Type":"Playlist","MediaType":"video","Name":"Recent Shorts"},
+				{"Id":"pl-15","Type":"Playlist","MediaType":"Photo","Name":"Holiday"}
+			],"TotalRecordCount":6}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -53,15 +54,19 @@ func TestVideoPlaylists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lists) != 2 {
+	// music and photo playlists are left out; one that names no kind stays
+	if len(lists) != 3 {
 		t.Fatalf("listed %d video playlists", len(lists))
 	}
 	if first := lists[0]; first.Type != "playlist" || first.ID != "pl-11" || first.Title != "Cafe Night" ||
 		first.Leaves != 17 || first.Duration != 2592000 || first.Thumb != "pl-11/Primary/tag11" || first.Key != "" || first.Playable() {
 		t.Errorf("first playlist: %+v", first)
 	}
-	if second := lists[1]; second.ID != "pl-14" || second.Title != "Recent Shorts" {
+	if second := lists[1]; second.ID != "pl-13" || second.Title != "No media type" {
 		t.Errorf("second playlist: %+v", second)
+	}
+	if third := lists[2]; third.ID != "pl-14" || third.Title != "Recent Shorts" {
+		t.Errorf("third playlist: %+v", third)
 	}
 }
 
