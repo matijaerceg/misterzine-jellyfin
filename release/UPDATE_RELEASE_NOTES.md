@@ -9,6 +9,8 @@
 
 Update through **Options > Updates** or use the beta installer. This update reuses the beta.15 FPGA core with an updated app and playback worker.
 
+Verified on MiSTer Pi with playlist play, shuffle, resume and jumps, queue add, reorder, remove and clear, and ordinary playback with the option off.
+
 # MisterZine Jellyfin 0.1.0-beta.16
 
 If Jellyfin accepts a request to convert a video but refuses to send the first segment, the player now tells you immediately and shows the server's error code.
