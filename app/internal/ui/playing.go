@@ -36,7 +36,8 @@ type Playing struct {
 	app                    *App
 	item                   *jellyfin.Item
 	metadata               chan *jellyfin.Item // fetched off-thread, applied by Tick on the UI thread
-	queue                  []*jellyfin.Item    // the episodes around it, for Prev and Next
+	queue                  []*jellyfin.Item    // the titles around it, for Prev and Next
+	playlist               bool                // the next title was explicitly queued
 	idx                    int
 	send                   func(string)
 	direct                 func() bool // whether the stream is direct (Session.Direct); nil reads as a transcode
@@ -79,7 +80,7 @@ type Playing struct {
 	pillY      int
 	composed   bool
 	painter    *painter
-	Next       int // set to +1 or -1 when Prev or Next was chosen; the queue continues
+	Next       int // signed distance to the chosen occurrence in the queue
 
 	list           *listMode // an open audio or subtitle list
 	chapters       chapterState
@@ -165,13 +166,17 @@ type panelState struct {
 }
 
 type listMode struct {
-	kind  string
-	hint  string
-	items []string
-	vals  []string // More: each row's value, on the right
-	cur   int
-	set   int
-	off   int // subtitles: item 0 is Off
+	kind       string
+	hint       string
+	items      []string
+	queue      []*jellyfin.Item // View queue renders only the rows in its uploaded window
+	queueFirst int              // first visible queue row
+	fromVideo  bool             // the Down shortcut returns directly to the video
+	downHeld   bool             // ignore repeats of the Down that opened the queue
+	vals       []string         // More: each row's value, on the right
+	cur        int
+	set        int
+	off        int // subtitles: item 0 is Off
 	// More: the Video bitrate step Left and Right have picked, applied by
 	// OK (-1 for none picked); Playback info: when its values were made
 	step   int
@@ -211,11 +216,12 @@ func (p *Playing) closePainter(osd OSD) <-chan struct{} {
 
 // The list column.
 const (
-	OsdListW    = 512                // column width; 2048-byte rows: the VCR look's longest More row whole
-	OsdListH    = SafeBottom - SafeY // the window: from the safe top down
-	OsdListTop  = 64                 // the first row, below the title
-	OsdListRowH = MenuRowH
-	OsdListPad  = 16
+	OsdListW      = 512                // column width; 2048-byte rows: the VCR look's longest More row whole
+	OsdListH      = SafeBottom - SafeY // the window: from the safe top down
+	OsdListTop    = 64                 // the first row, below the title
+	OsdListRowH   = MenuRowH
+	OsdListPad    = 16
+	listTickSpace = 52 // right margin for both themes' current-item marks
 )
 
 // height is the column's height in pixels.
@@ -237,7 +243,27 @@ func (l *listMode) top() int {
 	}
 	return OsdListTop
 }
-func (l *listMode) height() int { return l.top() + len(l.items)*l.rowH() + OsdListPad }
+func (l *listMode) rowCount() int {
+	if l.queue != nil {
+		return len(l.queue)
+	}
+	return len(l.items)
+}
+
+func (l *listMode) height() int { return l.top() + l.rowCount()*l.rowH() + OsdListPad }
+
+func (l *listMode) rowTitle(i int) string {
+	if l.queue == nil {
+		return l.items[i]
+	}
+	return numberedQueueItem(i, l.queue[i])
+}
+
+// uploadRange covers the list rows touched by a strip of overlay pixels.
+func (l *listMode) uploadRange(base, height int) (first, end int) {
+	h := l.rowH()
+	return max(0, (base-l.top())/h), min(l.rowCount(), (base+height-l.top()+h-1)/h)
+}
 
 // window aims the scroll so the cursor's row is inside it: scrolling up
 // to the first item brings the title back.
@@ -598,7 +624,7 @@ const listValGap = 16
 // tick's room, and short of a right-aligned value valW wide (0 for none)
 // by listValGap, so the two never run into each other.
 func listItemW(x, valW int) int {
-	w := OsdListW - x - 52
+	w := OsdListW - x - listTickSpace
 	if valW > 0 {
 		w = min(w, OsdListW-OsdListPad-valW-listValGap-x)
 	}
@@ -641,6 +667,8 @@ func (p *Playing) choose(l *listMode) {
 		switch l.items[l.cur] {
 		case chaptersLabel:
 			p.openChapters(time.Now())
+		case moreQueue:
+			p.openQueue(false)
 		case moreAutoplay:
 			p.toggleAutoplay(l)
 		case moreDirect:
@@ -652,6 +680,11 @@ func (p *Playing) choose(l *listMode) {
 		}
 	case moreInfo:
 		p.closeList() // read only: OK goes back as Back does
+	case moreQueue:
+		p.Next = l.cur - p.idx
+		if p.Next == 0 {
+			p.closeList() // selecting the current occurrence keeps its position
+		}
 	default:
 		p.app.selectStream(p.item, l.kind, l.cur-l.off)
 		p.list = nil
@@ -676,8 +709,13 @@ func (p *Playing) restartTracks() {
 
 // closeList returns from a track list to the controls.
 func (p *Playing) closeList() {
-	if p.list.kind == moreInfo {
-		p.reopenMore(moreInfo)
+	if p.list.fromVideo {
+		p.list = nil
+		p.visible = false
+		return
+	}
+	if p.list.kind == moreInfo || p.list.kind == moreQueue {
+		p.reopenMore(p.list.kind)
 		return
 	}
 	p.list = nil
@@ -716,11 +754,28 @@ func (p *Playing) Key(ev input.Event, now time.Time) bool {
 	// Information has no selectable rows. Consume arrows, including releases,
 	// before the timeline or generic list handlers can act on them.
 	if l := p.list; l != nil {
+		if l.downHeld && ev.Key == input.Down {
+			if ev.Repeat {
+				return false
+			}
+			l.downHeld = false // release or a fresh press from a press-only input
+		}
 		arrow := ev.Key == input.Left || ev.Key == input.Right
+		if l.kind == moreQueue && (arrow || ev.Key == input.JumpBack || ev.Key == input.JumpFwd) {
+			if !ev.Release {
+				rows := queueRows
+				if ev.Key == input.Left || ev.Key == input.JumpBack {
+					rows = -rows
+				}
+				l.moveQueue(max(0, min(l.rowCount()-1, l.cur+rows)), true)
+				p.dirty = true
+			}
+			return false
+		}
 		if l.kind == moreInfo && (arrow || ev.Key == input.Up || ev.Key == input.Down) {
 			return false
 		}
-		if arrow && l.kind == "More" && l.cur >= 0 && l.cur < len(l.items) && l.items[l.cur] == moreInfo {
+		if arrow && l.kind == "More" && l.cur >= 0 && l.cur < len(l.items) && (l.items[l.cur] == moreInfo || l.items[l.cur] == moreQueue) {
 			return false
 		}
 	}
@@ -779,12 +834,16 @@ func (p *Playing) Key(ev input.Event, now time.Time) bool {
 		switch ev.Key {
 		case input.Up, input.Down:
 			from := l.cur
-			if n := len(l.items); n > 0 {
+			if n := l.rowCount(); n > 0 {
+				next := (l.cur + 1) % n
 				if ev.Key == input.Up {
-					l.cur = (l.cur + n - 1) % n
-				} else {
-					l.cur = (l.cur + 1) % n
+					next = (l.cur + n - 1) % n
 				}
+				if l.kind == moreQueue {
+					l.moveQueue(next, false)
+					break
+				}
+				l.cur = next
 			}
 			l.window()
 			if p.arrowsMove(l, from) {
@@ -799,11 +858,17 @@ func (p *Playing) Key(ev input.Event, now time.Time) bool {
 			}
 		case input.Back:
 			if !ev.Repeat {
+				if l.fromVideo {
+					p.closedAt = now
+				}
 				p.closeList()
 			}
 		case input.Enter:
 			if !ev.Repeat {
 				p.choose(l)
+				if p.Next != 0 {
+					return true
+				}
 			}
 		}
 		p.shownAt = now
@@ -873,9 +938,15 @@ func (p *Playing) Key(ev input.Event, now time.Time) bool {
 		p.shownAt = now
 		p.dirty = true
 	case input.Down:
-		if !ev.Repeat && p.visible {
+		if ev.Repeat {
+			break
+		}
+		if p.visible {
 			p.visible = false // off the buttons row: the opposite of Up bringing it
 			p.dirty = true
+		} else if p.queueShown() && !p.scrub && !p.peeking(now) && p.epHold == 0 && !p.skipShown(now) {
+			p.show(now)
+			p.openQueue(true)
 		}
 	case input.Enter:
 		if ev.Repeat {
@@ -1124,6 +1195,10 @@ func (p *Playing) Tick(now time.Time, osd OSD, field bool) {
 	var x, y int
 	if p.list != nil {
 		l := p.list
+		if l.kind == moreQueue {
+			p.showQueuePage(osd)
+			return
+		}
 		p.refreshInfo(now)
 		osd.Dot(0, 0, 0, false)
 		moved := false
@@ -1460,11 +1535,25 @@ func (p *Playing) compose(peek bool) {
 	}
 }
 
+// panelCaption shows the destination of a focused navigation button or the
+// chapter under the scrub cursor.
+func (p *Playing) panelCaption(timed bool) string {
+	if p.visible && !timed {
+		switch p.playbackButtons()[p.focus] {
+		case "Prev":
+			return p.queueSkipLabel(-1)
+		case "Next":
+			return p.queueSkipLabel(1)
+		}
+	}
+	return p.chapterCaption(timed)
+}
+
 // staticKey describes the static panel, without the running time.
 func (p *Playing) staticKey(peek, timed bool) string {
 	it := p.item
 	return it.Title + it.SeriesTitle + "|" + itoa(int(p.pos)) + "|" + itoa(p.focus) + "|" + itoa(btoi(p.paused)) +
-		"|" + itoa(btoi(p.scrub)) + "|" + itoa(btoi(peek)) + "|" + itoa(btoi(timed)) + p.bufferKey() + p.chapterCaption(timed)
+		"|" + itoa(btoi(p.scrub)) + "|" + itoa(btoi(peek)) + "|" + itoa(btoi(timed)) + p.bufferKey() + p.panelCaption(timed)
 }
 
 // composeStatic paints the panel into c: the title, the pill, the times
@@ -1474,7 +1563,7 @@ func (p *Playing) composeStatic(c *gfx.Canvas, peek, timed bool) {
 	c.Fill(0, 0, c.W, c.H, gfx.Bg)
 	it := p.item
 	title, sub := heading(it)
-	if caption := p.chapterCaption(timed); caption != "" {
+	if caption := p.panelCaption(timed); caption != "" {
 		sub = caption
 	}
 	y := 14
@@ -1509,6 +1598,9 @@ func (p *Playing) composeStatic(c *gfx.Canvas, peek, timed bool) {
 		p.timeY = y - 3
 	} else {
 		c.Text(p.menuX(), y, f.SmallBold, gfx.GreyLo, clock(int(p.pos))+" / "+clock(int(p.dur)))
+		if !peek && p.queueShown() {
+			c.TextCenter(p.safeX()+pw/2, y, f.SmallBold, gfx.GreyHi, queueShortcut)
+		}
 		if p.dur > 0 {
 			c.TextRight(p.safeX()+p.safeW(), y, f.SmallBold, gfx.GreyLo, "-"+clock(int(p.dur-p.pos)))
 		}
@@ -1588,19 +1680,31 @@ func (p *Playing) composeSkip() {
 
 }
 
-// composeEpisode paints the shoulder hold's pill: "Next episode" with a
-// chevron on (d > 0), or "Previous episode", and a line along the bottom
-// fill pixels long that reaches the far edge as the hold completes.
+// queueSkipLabel names the entry a skip would play; mixed queues can have
+// different kinds of title on either side of the current one.
+func (p *Playing) queueSkipLabel(d int) string {
+	target := p.idx + d
+	if target < 0 || target >= len(p.queue) {
+		return ""
+	}
+	direction := "Next"
+	if d < 0 {
+		direction = "Previous"
+	}
+	if it := p.queue[target]; it != nil && it.Type == "episode" {
+		return direction + " episode"
+	}
+	return direction + " title"
+}
+
+// composeEpisode paints the shoulder hold's direction and progress.
 func (p *Playing) composeEpisode(d, fill int) {
 	c := &gfx.Canvas{W: 240, H: 40, Pix: p.canvas.Pix[:240*40*4]}
 	for i := range p.alpha[:240*40] {
 		p.alpha[i] = OsdAlpha
 	}
 	p.alphaDone = false
-	label := "Next episode"
-	if d < 0 {
-		label = "Previous episode"
-	}
+	label := p.queueSkipLabel(d)
 	if p.app.vcr() {
 		c.Fill(0, 0, c.W, c.H, vcrBlue)
 		label = strings.ToUpper(label)
@@ -1659,13 +1763,16 @@ func (p *Playing) uploadList(osd OSD) {
 		if l.hint != "" {
 			title += " (" + l.hint + ")"
 		}
-		c.Text(p.menuX(), 16, f.Title, gfx.Grey, title)
-	}
-	for i, item := range l.items {
-		y := OsdListTop + i*OsdListRowH - base
-		if y+OsdListRowH <= 0 || y >= rows {
-			continue
+		width := c.W - p.menuX() - OsdListPad
+		font := f.Title
+		if font.Width(title) > width {
+			font = f.Body
 		}
+		c.Text(p.menuX(), 16, font, gfx.Grey, font.Fit(title, width))
+	}
+	first, end := l.uploadRange(base, rows)
+	for i := first; i < end; i++ {
+		y := OsdListTop + i*OsdListRowH - base
 		left, right := p.listArrows(l, i)
 		arrowsW := 0
 		if left != arrowNone || right != arrowNone {
@@ -1675,7 +1782,7 @@ func (p *Playing) uploadList(osd OSD) {
 		if i < len(l.vals) {
 			val = l.vals[i]
 		}
-		item, val = listRowText(f.Body, p.menuX(), item, val, arrowsW)
+		item, val := listRowText(f.Body, p.menuX(), l.rowTitle(i), val, arrowsW)
 		c.Text(p.menuX(), y, f.Body, gfx.GreyHi, item)
 		if i == l.set {
 			tick(c, OsdListW-30, y+f.Body.Height()/2, gfx.GreyHi)

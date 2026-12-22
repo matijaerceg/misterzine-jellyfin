@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"plexcrt/internal/access"
 )
 
 func TestMain(m *testing.M) {
@@ -17,6 +19,9 @@ func TestMain(m *testing.M) {
 	// no deferred save lands in a test's removed directory: the tests that
 	// look at the file flush it, the saver's own tests shorten the wait
 	saveDelay = time.Hour
+	// the playlist and queue tests run the feature as it is once shown;
+	// queue_gate_test.go puts the beta gate back for its own checks
+	queueFeature = access.Feature{}
 	os.Exit(m.Run())
 }
 
