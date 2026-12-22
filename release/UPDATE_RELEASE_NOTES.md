@@ -1,3 +1,14 @@
+# MisterZine Jellyfin 0.1.0-beta.17
+
+- New, in beta: saved Jellyfin video playlists and a play queue. Turn on **Options > Show beta features** to try them.
+- **Playlists** in the menu lists your saved video playlists. Play one from the top, shuffle it, or start from any title; stopping returns to the playlist with **Resume playlist** selected.
+- **Add to queue** on a movie or episode page builds a lineup. **View queue** reorders, removes and starts titles, and playing something else in between returns to the title you interrupted.
+- During playback, press Down on the video (twice with the controls showing) to see the queue and jump to another title.
+- The queue lasts until you finish it, switch user or server, or exit the app. Your saved Jellyfin playlists are never changed.
+- With **Show beta features** off, nothing changes.
+
+Update through **Options > Updates** or use the beta installer. This update reuses the beta.15 FPGA core with an updated app and playback worker.
+
 # MisterZine Jellyfin 0.1.0-beta.16
 
 If Jellyfin accepts a request to convert a video but refuses to send the first segment, the player now tells you immediately and shows the server's error code.
