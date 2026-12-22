@@ -17,7 +17,7 @@ type Item struct {
 	SourceStreams  []MediaStream // original item metadata, never a transcoder response
 	ID             string        // Jellyfin item id (plex RatingKey)
 	Key            string        // children listing (path and query) for Items/Page; "" for a leaf
-	Type           string        // movie, show, season, episode, collection, folder
+	Type           string        // movie, show, season, episode, collection, folder, playlist
 	Subtype        string        // what a collection holds, when the server says: movie or show
 	Title          string
 	SortTitle      string
@@ -34,7 +34,7 @@ type Item struct {
 	SeriesID       string  // the show's id for episodes and seasons (plex GrandKey)
 	ParentID       string  // the season's id for episodes, the show's for seasons (plex ParentKey)
 	Children       int     // seasons of a show, items of a collection
-	Leaves         int     // episodes of a show or season
+	Leaves         int     // episodes of a show or season, or items in a playlist
 	Viewed         int     // of which watched
 	Still          string  // an episode's own picture ref
 	Logo           string  // clear logo ref
@@ -165,6 +165,7 @@ type dto struct {
 	ID                string                       `json:"Id"`
 	Type              string                       `json:"Type"`
 	CollectionType    string                       `json:"CollectionType"`
+	MediaType         string                       `json:"MediaType"` // what a playlist holds: Video or Audio
 	SortName          string                       `json:"SortName"`
 	ProductionYear    int                          `json:"ProductionYear"`
 	RunTimeTicks      int64                        `json:"RunTimeTicks"`
