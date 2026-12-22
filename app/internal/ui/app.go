@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -164,6 +165,7 @@ type App struct {
 	subtitles   subtitleMemory // text tracks found undrawable this run (subtitles.go)
 	dim         idleDim
 	playing     bool            // a playback has the screen (playLoop), paused or not
+	lineup      watchQueue      // current playback and its remaining titles
 	playReports <-chan struct{} // the latest session's stopped report, for ordered refreshes
 	memoChecked bool            // Home has been reached this run and the memos looked at (memo.go)
 
@@ -268,7 +270,7 @@ func (a *App) Open(it *jellyfin.Item, direct bool) {
 		return
 	}
 	if it.Type == "movie" && direct {
-		a.PlayAt(it, it.ViewOffset)
+		a.PlayAt(it, a.detailResumeOffset(it))
 		return
 	}
 	switch it.Type {
@@ -311,6 +313,20 @@ func (a *App) preparedPager(path string, q url.Values, filter func(*jellyfin.Ite
 // offset equals the item's, the start when 0) and refreshes it afterwards.
 func (a *App) PlayAt(it *jellyfin.Item, offset int) { a.PlayQueue(it, offset, nil, 0, nil) }
 
+// The current occurrence can have a stop point even after Jellyfin marks the
+// title watched, or when its id occurs twice in the same playlist.
+func (a *App) detailResumeOffset(it *jellyfin.Item) int {
+	q := a.sessionQueue()
+	if a.queueEnabled() && q.deliberate() {
+		if match := q.firstMatch(it); match >= 0 {
+			if stop := q.stopAt(match); stop != nil {
+				return stop.offset
+			}
+		}
+	}
+	return it.ViewOffset
+}
+
 // PlayQueue is PlayAt with the items around it (a season's episodes), so
 // the overlay's Prev and Next can move along them. The screen cuts to
 // black at once, with the title, the bar and the times on the overlay
@@ -323,7 +339,25 @@ func (a *App) PlayAt(it *jellyfin.Item, offset int) { a.PlayQueue(it, offset, ni
 // chooser (firstVersion) calls after once the code is in or the version
 // picked and it has run; never, if the code entry or the chooser is left.
 func (a *App) PlayQueue(it *jellyfin.Item, offset int, queue []*jellyfin.Item, idx int, after func(last *jellyfin.Item, finished bool)) {
-	a.playQueue(it, offset, queue, idx, after, false)
+	a.playSettled(it, offset, queue, idx, after, queueMode{}, "")
+}
+
+// PlayPlaylist starts at the selected occurrence and keeps the playlist's order
+// for Previous and Next. Shuffle changes only this playback's copy.
+func (a *App) PlayPlaylist(items []*jellyfin.Item, index int, shuffle bool) {
+	a.playSavedPlaylist("", items, index, shuffle)
+}
+
+func (a *App) playSavedPlaylist(id string, items []*jellyfin.Item, index int, shuffle bool) {
+	if index < 0 || index >= len(items) {
+		return
+	}
+	if shuffle {
+		items = slices.Clone(items)
+		rand.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
+		index = 0
+	}
+	a.playSettled(items[index], 0, items, index, nil, queueMode{playlist: true, shuffled: shuffle, playlistKey: id}, "")
 }
 
 // Shuffle plays every episode of a show, watched or not, in a random order:
@@ -359,7 +393,7 @@ func (a *App) Shuffle(show *jellyfin.Item, then func()) {
 			if then != nil {
 				after = func(*jellyfin.Item, bool) { then() }
 			}
-			a.playQueue(queue[0], 0, queue, 0, after, true)
+			a.playSettled(queue[0], 0, queue, 0, after, queueMode{shuffled: true}, "")
 		}
 		a.WakeUp()
 	}()
@@ -381,22 +415,96 @@ func shuffleQueue(client *jellyfin.Client, show string) ([]*jellyfin.Item, error
 func (a *App) runsOn(shuffled bool) bool { return shuffled || !a.Cfg.NoAutoplay }
 
 // startOf is where an item reached along a queue (Prev, Next, the countdown)
-// starts: its resume point, or in a shuffle its start.
-func startOf(it *jellyfin.Item, shuffled bool) int {
-	if shuffled {
+// starts: its resume point in a season, or the beginning in a playlist or shuffle.
+func startOf(it *jellyfin.Item, fromStart bool) int {
+	if fromStart {
 		return 0
 	}
 	return it.ViewOffset
 }
 
-func (a *App) playQueue(it *jellyfin.Item, offset int, queue []*jellyfin.Item, idx int, after func(last *jellyfin.Item, finished bool), shuffled bool) {
-	a.playSettled(it, offset, queue, idx, after, shuffled, "")
+type queueMode struct {
+	playlist    bool   // explicitly playing a saved lineup of movies or episodes
+	shuffled    bool   // the first title uses automatic media version selection
+	playlistKey string // Jellyfin identity of the saved playlist this queue came from
 }
 
-// playSettled is playQueue once the first item's version is settled, why
-// saying how; "" settles it first (firstVersion), which may hold the play
+// playSettled starts the queue at it, with why saying how its version was
+// chosen. An empty why settles it first (firstVersion), which may hold the play
 // for the version chooser as the beta code entry holds it.
-func (a *App) playSettled(it *jellyfin.Item, offset int, queue []*jellyfin.Item, idx int, after func(last *jellyfin.Item, finished bool), shuffled bool, why string) {
+func (a *App) playSettled(it *jellyfin.Item, offset int, queue []*jellyfin.Item, idx int, after func(last *jellyfin.Item, finished bool), mode queueMode, why string) {
+	if it == nil {
+		return
+	}
+	if idx < 0 || idx >= len(queue) {
+		queue, idx = []*jellyfin.Item{it}, 0
+	} else if queue[idx] != it {
+		queue = slices.Clone(queue)
+		queue[idx] = it
+	}
+	client := a.Client
+	active := a.sessionQueue()
+	replace := func() {
+		pending := &watchQueue{client: client}
+		pending.reset(queue, idx, mode)
+		a.playWatchQueue(pending, idx, offset, after, why, mode.shuffled)
+	}
+	if !a.queueEnabled() || !active.deliberate() {
+		replace()
+		return
+	}
+	fullLineup := mode.playlist || mode.shuffled
+	match := active.firstMatch(it)
+	keep := func() {
+		pending := active.playFirst(it, match, offset > 0 && why == "")
+		a.playWatchQueue(pending, pending.index, offset, after, why, false)
+	}
+	if !fullLineup && match == active.index {
+		keep()
+		return
+	}
+	choices := []string{"Play now and keep queue", "Replace queue"}
+	if fullLineup {
+		choices = []string{"Keep current queue", "Replace queue and play"}
+	}
+	a.Push(NewChooser(a, a.top(), "Keep your queue?", choices, -1, func(choice int) {
+		if a.Client != client {
+			return
+		}
+		if choice == 1 {
+			replace()
+			return
+		}
+		if !fullLineup {
+			keep()
+		}
+	}))
+}
+
+func (a *App) playSessionQueue(idx int) {
+	q := a.sessionQueue()
+	if idx < 0 || idx >= len(q.items) {
+		return
+	}
+	a.playWatchQueue(q, idx, q.startOffset(idx), nil, "", q.origin.shuffled)
+}
+
+func (a *App) restoreQueueVersion(it *jellyfin.Item, stop *queueStop) string {
+	if stop == nil || stop.versionID == "" || jellyfin.VersionIndex(it.Versions, stop.versionID) < 0 {
+		return ""
+	}
+	a.useVersion(it, stop.versionID)
+	return "queue resume"
+}
+
+func (a *App) playWatchQueue(q *watchQueue, idx, offset int, after func(last *jellyfin.Item, finished bool), why string, autoVersion bool) {
+	it := q.items[idx]
+	client := a.Client
+	continuePlay := func(why string) {
+		if a.Client == client && idx < len(q.items) && q.items[idx] == it {
+			a.playWatchQueue(q, idx, offset, after, why, autoVersion)
+		}
+	}
 	last, finished, held := it, false, false
 	if after != nil {
 		// deferred first, so it runs last: after the theme and Home
@@ -409,7 +517,7 @@ func (a *App) playSettled(it *jellyfin.Item, offset int, queue []*jellyfin.Item,
 	if a.Player == nil {
 		return
 	}
-	if !a.requirePlaybackAccess(func() { a.playSettled(it, offset, queue, idx, after, shuffled, why) }) {
+	if !a.requirePlaybackAccess(func() { continuePlay(why) }) {
 		held = true
 		return
 	}
@@ -423,10 +531,11 @@ func (a *App) playSettled(it *jellyfin.Item, offset int, queue []*jellyfin.Item,
 		}
 	}
 	if why == "" {
+		why = a.restoreQueueVersion(it, q.stopAt(idx))
+	}
+	if why == "" {
 		// a pick plays it, then calls after; Back plays nothing
-		if why, held = a.firstVersion(it, offset, shuffled, func(why string) {
-			a.playSettled(it, offset, queue, idx, after, shuffled, why)
-		}); held {
+		if why, held = a.firstVersion(it, offset, autoVersion, continuePlay); held {
 			return
 		}
 	}
@@ -480,6 +589,7 @@ func (a *App) playSettled(it *jellyfin.Item, offset int, queue []*jellyfin.Item,
 	}()
 	a.Player.Reap()
 	a.crop = a.Cfg.Crop.valid()
+	active := a.sessionQueue()
 	for {
 		last, finished = it, false
 		a.Log.Printf("play %s (%s) at %d", it.Title, it.ID, offset)
@@ -497,41 +607,89 @@ func (a *App) playSettled(it *jellyfin.Item, offset int, queue []*jellyfin.Item,
 			a.Notice, a.NoticeAt = err.Error(), time.Now()
 			break
 		}
-		ctl := NewPlaying(a, it, queue, idx, sess.SendUI)
+		ctl := NewPlaying(a, it, q.playbackItems(), idx, sess.SendUI)
+		nextChosen := q.origin.playlist || idx+1 < len(q.entries) && q.entries[idx+1].chosen()
+		ctl.playlist = nextChosen
 		ctl.direct = sess.Direct
 		ctl.completedSeeks = sess.CompletedSeeks
 		ctl.streamModes = sess.StreamModes
 		ctl.conversionReason = sess.ConversionReason
 		ctl.sourceInfo = sess.PlaybackSource
 		ctl.version = sess.Version
-		ctl.pos = float64(offset)
-		if offset < 0 {
-			ctl.pos = float64(it.ViewOffset)
+		// a negative offset is the resume point of the version the start
+		// settles: the item's own stands in until the session reports
+		from := offset
+		if from < 0 {
+			from = it.ViewOffset
 		}
+		ctl.pos = float64(from)
 		ctl.starting, ctl.waitSpec = a.osd != nil, os.Getenv("PLEXCRT_WAIT_DOT")
-		next, ended := a.playLoop(sess, ctl)
+		next, cleanExit := a.playLoop(sess, ctl)
 		a.playReports = sess.ReportsDone()
-		finished = ctl.finished()
-		a.notePlayed(it, sess, finished) // at once: the server has it only after the report
-		a.refreshPlayedItem(it, a.playReports)
-		if msg := readPlayerStatus(a.Player.Status)["error"]; msg != "" {
+		status := readPlayerStatus(a.Player.Status)
+		if msg := status["error"]; msg != "" {
 			a.Notice = jellyfin.Fold(strings.TrimSpace(msg))
 			a.NoticeAt = time.Now()
 		}
-		if next == 0 && ended && queue != nil && idx+1 < len(queue) && a.runsOn(shuffled) {
-			// ran to the end: count down to the next episode
-			if a.countdown(queue[idx+1]) {
-				next = 1
-			}
+		pos, started := sess.FinalPosition()
+		reachedEnd := cleanExit && status["error"] == "" && sess.playlistReachedEnd(status)
+		// The overlay uses the proposed lineup. Only commit a jump or
+		// replacement once it played. A quick stop may precede the first
+		// status poll, and a seek can restart the worker after a frame.
+		played := started || reachedEnd || (a.osd != nil && a.Starting.IsZero()) ||
+			(status["state"] == "ended" && pos > float64(from))
+		if !played && len(active.items) != 0 {
+			break
 		}
-		if next == 0 || queue == nil || idx+next < 0 || idx+next >= len(queue) {
+		// With no previous queue, keep the initial lineup for a retry.
+		if active != q {
+			*active = *q
+			q = active
+		}
+		q.index, q.offset, q.started = idx, from, true
+		q.versionID = it.VersionID
+		q.entries[idx].interrupted = nil
+		if id, _ := sess.Version(); id != "" {
+			q.versionID = id
+		}
+		if started || (played && status["state"] == "ended") {
+			q.offset = max(0, int(pos))
+		}
+		finished = reachedEnd || ctl.finished()
+		if q.origin.playlist || q.manuallyAdded(idx) {
+			finished = reachedEnd
+		}
+		a.notePlayed(it, sess, finished) // at once: the server has it only after the report
+		a.refreshPlayedItem(it, a.playReports)
+		if status["error"] != "" || !played {
+			break
+		}
+		if next == 0 && reachedEnd {
+			if idx+1 == len(q.items) {
+				q.clear()
+				break
+			}
+			// A completed title is history even if its successor fails
+			// to open. Leave that successor editable until it plays.
+			q.index, q.started, q.queueStop = idx+1, false, queueStop{}
+			if !nextChosen && (!a.runsOn(q.origin.shuffled) || !a.countdown(q.items[idx+1])) {
+				break
+			}
+			next = 1
+		}
+		if next == 0 || idx+next < 0 || idx+next >= len(q.items) {
 			break
 		}
 		idx += next
-		it = queue[idx]
-		offset = startOf(it, shuffled)
-		a.startingVersion(it, a.quietVersion(it)) // never asks along a queue
-		if !shuffled && len(it.Versions) > 1 && it.VersionID == "" {
+		it = q.items[idx]
+		offset = q.startOffset(idx)
+		why = a.restoreQueueVersion(it, q.stopAt(idx))
+		if why == "" {
+			why = a.quietVersion(it) // never asks along a queue
+		}
+		a.startingVersion(it, why)
+		fromStart := q.origin.playlist || q.origin.shuffled || q.manuallyAdded(idx)
+		if q.stopAt(idx) == nil && !fromStart && len(it.Versions) > 1 && it.VersionID == "" {
 			offset = -1 // the resume point of the version its start settles
 		}
 	}
@@ -580,8 +738,8 @@ func updateOverlay(osd OSD, fn func()) {
 
 // playLoop runs one playback: the wait dot until the picture is up, then
 // keys go to the overlay controller, which brings the dot back whenever
-// the frames stop. Returns the controller's Next (+1/-1 for the queue, 0
-// to stop) and whether the stream ran to its end.
+// the frames stop. Returns the distance to the selected queue item (zero
+// to stop) and whether the worker exited cleanly without a UI stop.
 func (a *App) playLoop(sess *Session, ctl *Playing) (int, bool) {
 	// The overlay is drawn once per field, right after the core's field
 	// counter moves, and at once after a key. The dot and focus bar are
@@ -640,8 +798,10 @@ func (a *App) playLoop(sess *Session, ctl *Playing) (int, bool) {
 					a.osd.Bar(0, 0, 0, 0, 0, false)
 				})
 			}
-			ended := !stopped && ctl.finished()
-			return ctl.Next, ended
+			if err != nil {
+				return 0, false
+			}
+			return ctl.Next, !stopped
 		case ev, ok := <-events:
 			if !ok {
 				events = nil
@@ -851,8 +1011,7 @@ func (a *App) knownSections(secs []jellyfin.Section) {
 	}
 }
 
-// Menu opens the drawer over the home screen: Home, the libraries, Options,
-// Exit, Patreon.
+// Menu opens the navigation drawer over the home screen.
 func (a *App) Menu() {
 	if a.Client == nil {
 		return // signing in: nothing to list
@@ -867,6 +1026,12 @@ func (a *App) Menu() {
 // library opened last, Home when there is none or it is hidden.
 func (a *App) menuItems() ([]*jellyfin.Item, int) {
 	items := []*jellyfin.Item{{Title: "Home", Type: "home"}, {Title: "Search", Type: "search"}}
+	if a.queueEnabled() {
+		items = append(items, &jellyfin.Item{Title: "Playlists", Type: "playlists"})
+		if a.sessionQueue().hasLineup() {
+			items = append(items, &jellyfin.Item{Title: "Queue", Type: "queue"})
+		}
+	}
 	for _, s := range a.libraries() {
 		items = append(items, &jellyfin.Item{ID: s.Key, Title: s.Title, Type: "section", Key: s.Key})
 	}
@@ -888,6 +1053,10 @@ func (a *App) MenuPick(d *Drawer, it *jellyfin.Item) {
 		d.Close(nil)
 	case "search":
 		d.Close(func() { a.Push(NewSearch(a)) })
+	case "playlists":
+		d.Close(a.OpenPlaylists)
+	case "queue":
+		d.Close(a.openQueue)
 	case "options":
 		a.Push(NewOptions(a))
 	case "section":
@@ -1038,6 +1207,7 @@ func (a *App) SignOut() {
 // signedOut drops the client and everything listed through it.
 func (a *App) signedOut() {
 	a.Client = nil
+	a.lineup = watchQueue{}
 	a.Art.SetClient(nil)
 	a.secs = nil
 	a.pagers = map[string]*Pager{}
@@ -1140,7 +1310,11 @@ func markChoice(streams []jellyfin.Stream, id, lang string) {
 // copy of the item (forEachItem) takes its watch state.
 func (a *App) takeFresh(it, fresh *jellyfin.Item) {
 	keep := it.VersionID
+	library := it.Library
 	*it = *fresh
+	if it.Library == "" {
+		it.Library = library // a detail refresh can omit the listing's section
+	}
 	a.applyVersion(it, keep)
 	a.applyStreams(it)
 	a.forEachItem(it.ID, func(c *jellyfin.Item) {
@@ -1223,10 +1397,15 @@ func (a *App) Keep(it *jellyfin.Item) bool {
 	return it.Aspect == 0 || it.Aspect < 1.5
 }
 
-// Reconfigured re-reads what the settings affect: the home rows and the
-// kept library listings.
+// Reconfigured applies browsing filters to Home, library listings and the queue.
 func (a *App) Reconfigured() {
 	a.syncTheme()
+	a.filterQueue()
+	for _, s := range a.stack {
+		if d, ok := s.(*Drawer); ok {
+			d.relist(a.menuItems())
+		}
+	}
 	a.pagers = map[string]*Pager{}
 	if len(a.stack) > 0 {
 		if h, ok := a.stack[0].(*Home); ok {

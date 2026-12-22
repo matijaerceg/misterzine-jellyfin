@@ -83,11 +83,12 @@ func NewPreplay(app *App, it *jellyfin.Item) *Preplay {
 func (p *Preplay) rebuild() {
 	it := p.item
 	p.actions = p.actions[:0]
-	if it.ViewOffset > 0 {
-		p.actions = append(p.actions, "Resume from "+clock(it.ViewOffset), "Play from the start")
+	if offset := p.app.detailResumeOffset(it); offset > 0 {
+		p.actions = append(p.actions, "Resume from "+clock(offset), "Play from the start")
 	} else {
 		p.actions = append(p.actions, "Play")
 	}
+	p.actions = p.app.queueActions(p.actions)
 	if it.ViewCount > 0 {
 		p.actions = append(p.actions, "Mark unwatched")
 	} else {
@@ -136,13 +137,21 @@ func (p *Preplay) Key(ev input.Event, now time.Time) {
 		}
 		a := p.actions[p.cur]
 		switch {
+		case a == queueAction || a == addToQueue:
+			if !ev.Repeat {
+				p.app.chooseEnqueue(p.item, p.queueChanged)
+			}
+		case a == viewQueueAction:
+			if !ev.Repeat {
+				p.app.openQueueFrom(p.queueChanged)
+			}
 		case a == chaptersLabel:
 			p.app.browseChapters(p.item, func(offset int) {
 				p.app.playSettled(p.item, offset, nil, 0, func(*jellyfin.Item, bool) {
 					p.periodic.reset()
 					p.rebuild()
 					p.app.afterReports(func() { p.cw.refetch(p.app) })
-				}, false, "chapter selection")
+				}, queueMode{}, "chapter selection")
 			})
 		case a == ForgetProgress:
 			p.app.forgetProgress(p.item, &p.cw, p.rebuild)
@@ -159,7 +168,7 @@ func (p *Preplay) Key(ev input.Event, now time.Time) {
 				p.cur = restoreAction(p.actions, "Version")
 			})
 		case strings.HasPrefix(a, "Resume"):
-			p.play(p.item.ViewOffset)
+			p.play(p.app.detailResumeOffset(p.item))
 		case strings.HasPrefix(a, "Play"):
 			p.play(0)
 		case strings.HasPrefix(a, "Mark"):
@@ -177,6 +186,11 @@ func (p *Preplay) Key(ev input.Event, now time.Time) {
 	}
 }
 
+func (p *Preplay) queueChanged() {
+	p.rebuild()
+	p.cur = queueFocus(p.actions)
+}
+
 func (p *Preplay) play(offset int) {
 	// After the playback, which may follow the beta code entry or the
 	// version chooser: the item already holds where the playback stopped
@@ -192,14 +206,14 @@ func (p *Preplay) play(offset int) {
 func (p *Preplay) refresh() { p.periodic.soon(); p.rebuild(); p.cw.refetch(p.app) }
 
 // actionPitch is the distance between the page's action lines, the first
-// at top. A long stack (resumable, both track choices, in Continue
-// Watching) closes up a little so its last line stays inside the safe area.
+// at top. A long stack closes up slightly, then scrolls to keep the
+// selected action readable when a title has many tracks and options.
 func actionPitch(f *gfx.Font, top, n int) int {
 	pitch := f.Height() + 10
 	if n > 1 {
 		pitch = min(pitch, (SafeBottom-top-f.Height())/(n-1))
 	}
-	return pitch
+	return max(f.Height()+2, pitch)
 }
 
 // Draw composes the page off-frame and copies it in. A Display Shape change
@@ -411,7 +425,14 @@ func (p *Preplay) drawColumn(c *gfx.Canvas, y int, now time.Time) bool {
 	starting := !p.app.Starting.IsZero()
 	ay := y + 14
 	ah := actionPitch(f.Body, ay, len(p.actions))
-	for i, a := range p.actions {
+	visible := max(1, 1+(SafeBottom-ay-f.Body.Height())/ah)
+	first := centredFirst(p.cur, visible, len(p.actions))
+	if visible < len(p.actions) {
+		menuScrollbar(c, ay, (visible-1)*ah+f.Body.Height(), first, visible, len(p.actions))
+		tw -= 20
+	}
+	for i := first; i < min(first+visible, len(p.actions)); i++ {
+		a := p.actions[i]
 		col := gfx.GreyLo
 		if a == "Play" || strings.HasPrefix(a, "Resume") {
 			col = gfx.Purple

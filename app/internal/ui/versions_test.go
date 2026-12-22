@@ -53,8 +53,8 @@ func newVersionRig(t *testing.T, stopAt float64) *versionRig {
 		switch {
 		case p == "/System/Info/Public":
 			fmt.Fprintf(w, `{"Id":"server","ServerName":"Test","Version":%q}`, r.server)
-		case p == "/Items/film":
-			_, _ = w.Write([]byte(r.record("film", "Movie")))
+		case p == "/Items/film" || p == "/Items/film2":
+			_, _ = w.Write([]byte(r.record(strings.TrimPrefix(p, "/Items/"), "Movie")))
 		case p == "/Items/ep1" || p == "/Items/ep2":
 			_, _ = w.Write([]byte(r.record(strings.TrimPrefix(p, "/Items/"), "Episode")))
 		case p == "/Shows/show/Episodes":
@@ -94,7 +94,18 @@ func newVersionRig(t *testing.T, stopAt float64) *versionRig {
 	r.a = &App{Log: log.New(r.logs, "", 0), Out: &foreignPresenter{gfx.NewCanvas(8, 4)}, Client: client, Player: p,
 		Cfg: cfg, Wake: make(chan struct{}, 1), later: make(chan func(), 32), F: appFonts()}
 	r.a.stack = []Screen{&splashTestScreen{}}
+	r.stopAt(stopAt)
 	return r
+}
+
+// stopAt makes the workers started from here on report this position and
+// exit, as a stop there would.
+func (r *versionRig) stopAt(seconds float64) {
+	status := r.a.Player.Status
+	r.a.Player.exec = func(string, ...string) *exec.Cmd {
+		script := fmt.Sprintf("printf 'state=playing\\nposition=%g\\nduration=1000\\n' > '%s'", seconds, status)
+		return exec.Command("sh", "-c", script)
+	}
 }
 
 // record is an item's own record with the three versions, a version with
@@ -128,6 +139,17 @@ func (r *versionRig) playedSources() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.played...)
+}
+
+// lastSource is the source of the latest start, "" before the first: what
+// the worker being launched is about to play.
+func (r *versionRig) lastSource() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.played) == 0 {
+		return ""
+	}
+	return r.played[len(r.played)-1]
 }
 
 func (r *versionRig) item(t *testing.T, id string) *jellyfin.Item {
@@ -324,7 +346,7 @@ func TestQueueMatchesTheShowsVersion(t *testing.T) {
 	if why := r.a.quietVersion(next); why != "" || next.VersionID != "" {
 		t.Fatalf("a listing's episode settled as %q on %q before its record", why, next.VersionID)
 	}
-	r.a.playQueue(next, 0, eps, 1, nil, true)
+	r.a.playSettled(next, 0, eps, 1, nil, queueMode{shuffled: true}, "")
 	if _, ok := r.a.top().(*Chooser); ok || !sameSources(r.playedSources(), "ep1-13", "ep2-13") {
 		t.Fatalf("played %v (top %T), want both episodes' 480p unasked", r.playedSources(), r.a.top())
 	}
@@ -341,7 +363,7 @@ func TestQueueMatchesTheShowsVersion(t *testing.T) {
 func TestShuffleNeverAsks(t *testing.T) {
 	r := newVersionRig(t, 300)
 	eps := r.listing(t)
-	r.a.playQueue(eps[0], 0, eps, 0, nil, true)
+	r.a.playSettled(eps[0], 0, eps, 0, nil, queueMode{shuffled: true}, "")
 	if _, ok := r.a.top().(*Chooser); ok {
 		t.Fatal("a shuffle asked")
 	}

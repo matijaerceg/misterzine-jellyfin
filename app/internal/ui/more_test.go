@@ -7,15 +7,187 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"plexcrt/internal/access"
 	"plexcrt/internal/input"
 	"plexcrt/internal/jellyfin"
 	"plexcrt/internal/ring"
 )
+
+func TestQueueTitleAndPlayingTickFitInBothListStyles(t *testing.T) {
+	for _, look := range []string{"", "vcr"} {
+		t.Run("look="+look, func(t *testing.T) {
+			a := betaTestApp(t)
+			a.access = access.PlaybackTheme.Since
+			a.Cfg.PlaybackLook = look
+			p := playingCrop(a, 1.33)
+			long := &jellyfin.Item{Type: "movie", Title: strings.Repeat("Wide ", 50)}
+			p.list = &listMode{kind: moreQueue, queue: []*jellyfin.Item{long, long}, set: 1}
+			c := p.drawQueuePage()
+			hasInk := func(left, right, top, bottom int) bool {
+				for y := top; y < bottom; y++ {
+					for x := left; x < right; x++ {
+						pos := (y*c.W + x) * 4
+						if !slices.Equal(c.Pix[pos:pos+3], c.Pix[:3]) {
+							return true
+						}
+					}
+				}
+				return false
+			}
+			if !hasInk(p.menuX(), c.W-OsdListPad, 0, OsdListTop) || hasInk(c.W-OsdListPad+2, c.W, 0, OsdListTop) {
+				t.Fatal("the queue heading was missing or painted into the right margin")
+			}
+			tickX := c.W - 38
+			row2 := OsdListTop + OsdListRowH
+			if hasInk(tickX, c.W, OsdListTop, row2) || !hasInk(tickX, c.W, row2, row2+OsdListRowH) {
+				t.Fatal("a long title covered the tick area or the current entry lost its tick")
+			}
+		})
+	}
+}
+
+func TestViewQueueMarksCurrentAndJumpsToOccurrence(t *testing.T) {
+	p := playingCrop(cropApp(t), 1.33)
+	p.openMore()
+	if slices.Contains(p.list.items, moreQueue) {
+		t.Fatal("ordinary single-title play offered a queue")
+	}
+	// Every occurrence is the same episode. Only the selected row identifies
+	// the intended destination.
+	ep := &jellyfin.Item{Type: "episode", Season: 2, Index: 3, Title: "Arrival", SeriesTitle: "Series"}
+	p.queue = make([]*jellyfin.Item, 1000)
+	for i := range p.queue {
+		p.queue[i] = ep
+	}
+	p.idx = 525
+	p.send = func(cmd string) { t.Fatalf("browsing queue sent %q", cmd) }
+	moreRow(t, p, moreQueue)
+	pressPlay(p, input.Enter)
+	l := p.list
+	if l.cur != p.idx || l.set != p.idx || l.rowTitle(p.idx) != "526. S2E3  Arrival" || queueDetail(l.queue[l.cur]) != "Series" {
+		t.Fatalf("opened on row %d, current %d, label %q", l.cur, l.set, l.rowTitle(p.idx))
+	}
+	if l.queueFirst != p.idx-queueRows/2 {
+		t.Fatalf("opening page starts on %d, current %d", l.queueFirst, p.idx)
+	}
+	pressPlay(p, input.JumpFwd)
+	if l.cur <= p.idx+1 || l.set != p.idx {
+		t.Fatalf("paging moved from %d to %d, current mark %d", p.idx, l.cur, l.set)
+	}
+	if p.Key(input.Event{Key: input.JumpFwd, Release: true}, time.Now()) ||
+		p.Key(input.Event{Key: input.Back}, time.Now()) || p.list.kind != "More" || p.list.items[p.list.cur] != moreQueue || p.Next != 0 {
+		t.Fatal("Back from queue should return to its More row and keep playing")
+	}
+	pressPlay(p, input.Enter)
+	if p.Key(input.Event{Key: input.Enter}, time.Now()) || p.Next != 0 || p.list.kind != "More" {
+		t.Fatal("choosing the current occurrence restarted or stopped playback")
+	}
+	pressPlay(p, input.Enter, input.Left)
+	want := p.list.cur - p.idx
+	if want >= -1 || !p.Key(input.Event{Key: input.Enter}, time.Now()) || p.Next != want {
+		t.Fatalf("chose a previous page: delta %d, want %d", p.Next, want)
+	}
+}
+
+func TestViewQueueWrapsImmediately(t *testing.T) {
+	p := playingCrop(cropApp(t), 1.33)
+	p.queue = make([]*jellyfin.Item, 3000)
+	moreRow(t, p, moreQueue)
+	pressPlay(p, input.Enter, input.Up)
+	l := p.list
+	if l.cur != 2999 || l.queueFirst != len(p.queue)-queueRows {
+		t.Fatalf("wrapped to row %d on page starting %d", l.cur, l.queueFirst)
+	}
+	pressPlay(p, input.Down)
+	if l.cur != 0 || l.queueFirst != 0 {
+		t.Fatalf("wrapped back to row %d on page starting %d", l.cur, l.queueFirst)
+	}
+}
+
+func TestQueueKeepsPlayingPositionAndShowsFocusedSeriesAfterPaging(t *testing.T) {
+	for _, look := range []string{"", "vcr"} {
+		t.Run("look="+look, func(t *testing.T) {
+			a := betaTestApp(t)
+			a.access, a.Cfg.PlaybackLook = access.PlaybackTheme.Since, look
+			p := playingCrop(a, 1.33)
+			ep := &jellyfin.Item{Type: "episode", Season: 2, Index: 3, Title: "Arrival", SeriesTitle: "Harbor Watch"}
+			p.queue = make([]*jellyfin.Item, 1500)
+			for i := range p.queue {
+				p.queue[i] = ep
+			}
+			p.idx = 749
+			other := *ep
+			other.SeriesTitle = "East Coast Stories"
+			p.queue[p.idx+2*queueRows] = &other
+			p.openQueue(true)
+			before := p.drawQueuePage()
+			pressPlay(p, input.JumpFwd, input.Right)
+			after := p.drawQueuePage()
+			if p.list.queueFirst <= p.idx || p.list.cur != p.idx+2*queueRows || queueDetail(p.list.queue[p.list.cur]) != other.SeriesTitle {
+				t.Fatal("paging past the playing entry lost the focused series")
+			}
+			stride := after.W * 4
+			if !slices.Equal(before.Pix[:OsdListTop*stride], after.Pix[:OsdListTop*stride]) {
+				t.Fatal("the playing-position header moved with the page")
+			}
+			if slices.Equal(before.Pix[(queueFooterY+8)*stride:(queueFooterY+42)*stride], after.Pix[(queueFooterY+8)*stride:(queueFooterY+42)*stride]) {
+				t.Fatal("the focused series did not change on screen")
+			}
+		})
+	}
+}
+
+func TestDownOpensQueueFromVideoAndReturnsThere(t *testing.T) {
+	for _, look := range []string{"", "icons", "vcr", "vcr-clear"} {
+		t.Run("look="+look, func(t *testing.T) {
+			a := betaTestApp(t)
+			a.access, a.Cfg.PlaybackLook = access.PlaybackTheme.Since, look
+			it := &jellyfin.Item{Type: "movie", Title: "Night Train"}
+			p := NewPlaying(a, it, []*jellyfin.Item{it, it}, 0, func(s string) { t.Fatalf("unexpected playback command %q", s) })
+			defer func() { <-p.closePainter(nopOSD{}) }()
+			now := time.Now()
+			for _, key := range []input.Key{input.Enter, input.Down} {
+				if p.Key(input.Event{Key: key}, now) {
+					t.Fatal("opening and hiding controls ended playback")
+				}
+			}
+			if p.visible || p.list != nil {
+				t.Fatal("first Down should hide the controls")
+			}
+			for _, closeKey := range []input.Key{input.Back, input.Enter} {
+				p.Key(input.Event{Key: input.Down}, now)
+				if p.list == nil || !p.list.fromVideo || p.list.cur != p.idx {
+					t.Fatal("Down on video did not open the queue on the current item")
+				}
+				now = now.Add(450 * time.Millisecond)
+				p.Key(input.Event{Key: input.Down, Repeat: true}, now)
+				if p.list.cur != p.idx {
+					t.Fatal("holding the shortcut moved focus away from the playing title")
+				}
+				p.Key(input.Event{Key: input.Down, Release: true}, now)
+				if p.Key(input.Event{Key: closeKey}, now) || p.visible || p.list != nil || p.Next != 0 {
+					t.Fatalf("%v on current row did not return to video", closeKey)
+				}
+			}
+			p.Key(input.Event{Key: input.Down}, now)
+			p.Key(input.Event{Key: input.Down, Release: true}, now)
+			p.Key(input.Event{Key: input.Down}, now)
+			if p.list.cur != 1 {
+				t.Fatal("a fresh Down in the queue did not select the next title")
+			}
+			p.Key(input.Event{Key: input.Down, Repeat: true}, now.Add(450*time.Millisecond))
+			if p.list.cur != 0 {
+				t.Fatal("holding a fresh Down did not keep scrolling")
+			}
+		})
+	}
+}
 
 func moreRow(t *testing.T, p *Playing, row string) {
 	t.Helper()

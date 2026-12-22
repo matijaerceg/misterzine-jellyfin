@@ -217,7 +217,7 @@ func TestMenuLeavesOutHiddenLibraries(t *testing.T) {
 	for _, it := range items {
 		types = append(types, it.Type)
 	}
-	if !slices.Equal(types, []string{"home", "search", "options", "exit"}) || cur != 0 {
+	if !slices.Equal(types, []string{"home", "search", "playlists", "options", "exit"}) || cur != 0 {
 		t.Fatalf("all hidden: menu %q, open on %d", types, cur)
 	}
 }

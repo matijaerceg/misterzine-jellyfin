@@ -12,6 +12,7 @@ import (
 // settings that are the app's own (Options shows them too) and a read-only
 // page of what is playing.
 const (
+	moreQueue    = viewQueueAction
 	moreAutoplay = "Autoplay next"
 	moreDirect   = "Direct play"
 	moreBitrate  = "Video bitrate"
@@ -21,10 +22,10 @@ const (
 // isDirect reports whether the stream is the file itself (no transcode).
 func (p *Playing) isDirect() bool { return p.direct != nil && p.direct() }
 
-// autoplayMatters reports whether the playback is an episode, or has a next
-// item in its queue: only then is there something to run on to.
+// autoplayMatters controls the episode autoplay setting in More. Choosing
+// to play a saved playlist runs through it regardless of that setting.
 func (p *Playing) autoplayMatters() bool {
-	return p.item.Type == "episode" || (p.queue != nil && p.idx+1 < len(p.queue))
+	return !p.playlist && (p.item.Type == "episode" || p.idx+1 < len(p.queue))
 }
 
 func onOff(on bool) string {
@@ -47,6 +48,10 @@ func (p *Playing) bitrateValue(i int) string {
 // moreRows appends the new rows to More's; step is the Video bitrate step
 // picked and not yet applied (-1 for the one saved).
 func (p *Playing) moreRows(items, vals []string, step int) ([]string, []string) {
+	if p.queueShown() {
+		items = append(items, moreQueue)
+		vals = append(vals, itoa(p.idx+1)+" / "+itoa(len(p.queue)))
+	}
 	if p.app.chaptersEnabled() && len(p.item.Chapters) > 0 {
 		items = append(items, chaptersLabel)
 		vals = append(vals, itoa(len(p.item.Chapters)))

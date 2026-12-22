@@ -39,6 +39,10 @@ func (a *App) focusPosition() focusPosition {
 		f.a = s.cur
 	case *Preplay:
 		f.a = s.cur
+	case *playlistBrowser:
+		f.a = s.cur
+	case *queueBrowser:
+		f.a = s.cur
 	}
 	return f
 }

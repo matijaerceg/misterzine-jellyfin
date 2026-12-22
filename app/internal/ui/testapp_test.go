@@ -75,3 +75,10 @@ func testJellyfinClient(host, cache, device string, store jellyfin.TokenStore) *
 	c.AllowLocalHTTP(true)
 	return c
 }
+
+// queueTestClient is a signed-in client for the playlist and queue tests.
+func queueTestClient(host, user string) *jellyfin.Client {
+	store := &jellyfin.MemoryStore{}
+	store.SetCredentials(jellyfin.Credentials{UserID: user, Token: "synthetic-token"})
+	return testJellyfinClient(host, "", "test-device", store)
+}

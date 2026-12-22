@@ -195,7 +195,7 @@ func TestSeasonForgetsEpisodeProgress(t *testing.T) {
 	s.rebuild()
 	s.cw.refetch(a)
 	settle(t, &s.cw)
-	s.act = 2 // Mark watched
+	s.act = slices.Index(s.actions, "Mark watched")
 	s.pollRefresh(time.Now())
 	if s.actions[len(s.actions)-1] != ForgetProgress || s.actions[s.act] != "Mark watched" {
 		t.Fatalf("after the answer: actions %q, cursor on %q", s.actions, s.actions[s.act])
@@ -358,10 +358,12 @@ func TestSeasonStreamsKeepForgetSelected(t *testing.T) {
 	if s.actions[s.act] != ForgetProgress {
 		t.Fatalf("fixture: %q", s.actions)
 	}
+	before := len(s.actions)
 	s.streamsArrived(ep, &jellyfin.Item{SourceID: "p",
 		Audio: []jellyfin.Stream{{ID: "1", Title: "English", Selected: true}, {ID: "2", Title: "French"}},
 		Subs:  []jellyfin.Stream{{ID: "3", Title: "English (SRT)"}}})
-	if len(s.actions) != 7 || s.actions[s.act] != ForgetProgress {
+	if len(s.actions) != before+2 || !slices.Contains(s.actions, "Audio: English") ||
+		!slices.Contains(s.actions, "Subtitles: Off") || s.actions[s.act] != ForgetProgress {
 		t.Fatalf("after the tracks landed: %q, cursor on %q", s.actions, s.actions[s.act])
 	}
 }
@@ -453,5 +455,8 @@ func TestPreplaySixActionsFit(t *testing.T) {
 	}
 	if w := f.Body.Width(ForgetProgress); PreTextX+w > SafeX+SafeW {
 		t.Fatalf("%q is %d px wide, past the safe area", ForgetProgress, w)
+	}
+	if pitch := actionPitch(f.Body, top, 10); pitch < f.Body.Height()+2 {
+		t.Fatalf("crowded movie actions overlap at a pitch of %d", pitch)
 	}
 }
