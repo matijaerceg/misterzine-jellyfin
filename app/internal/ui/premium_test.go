@@ -162,3 +162,42 @@ func TestCodeEntrySaysUnlockForever(t *testing.T) {
 		t.Fatalf("after the success: top %T, action ran %d times", a.top(), ran)
 	}
 }
+
+// Show beta features is everyone's row: it turns the features still in beta
+// on and off, is saved, and keeps the cursor as rows come and go above it.
+func TestShowBetaFeaturesToggle(t *testing.T) {
+	a := betaTestApp(t)
+	o := NewOptions(a)
+	a.Push(o)
+	items := o.items()
+	i := -1
+	for j, it := range items {
+		if it.label == "Show beta features" {
+			i = j
+		}
+	}
+	if i < 0 {
+		t.Fatal("no Show beta features row")
+	}
+	for o.cur < i {
+		o.Key(input.Event{Key: input.Down}, time.Now())
+	}
+	o.Key(input.Event{Key: input.Enter}, time.Now())
+	if !a.Cfg.ShowBeta || !a.showBeta() {
+		t.Fatal("toggle did not turn beta on")
+	}
+	a.Cfg.Flush() // settings are written once the steps stop
+	if saved := LoadConfig(a.Cfg.path); !saved.ShowBeta {
+		t.Fatal("toggle not saved")
+	}
+	if got := o.items()[o.cur].label; got != "Show beta features" {
+		t.Fatalf("after turning beta on the cursor is on %q", got)
+	}
+	o.Key(input.Event{Key: input.Enter}, time.Now())
+	if a.Cfg.ShowBeta {
+		t.Fatal("toggle did not turn beta off")
+	}
+	if got := o.items()[o.cur].label; got != "Show beta features" {
+		t.Fatalf("after turning beta off the cursor is on %q", got)
+	}
+}

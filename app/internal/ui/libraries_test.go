@@ -243,17 +243,17 @@ func TestSearchLeavesOutHiddenLibraries(t *testing.T) {
 }
 
 func TestOptionsLibraryRows(t *testing.T) {
-	// the public groups: a supporter build adds its Extras group
+	// the public groups: a supporter build adds its rows to Extras
 	withExtraOptions(t, func(*App) []option { return nil })
 	a := betaTestApp(t)
 	a.Client = &jellyfin.Client{}
 	o := &Options{app: a}
-	without := []string{"Playback", "Picture", "Sound", "Account", "App"}
+	without := []string{"Playback", "Picture", "Sound", "Extras", "Account", "App"}
 	// nothing loaded yet: no group of libraries
 	groupNames(t, o.items(), without...)
 	a.secs = testLibraries
 	items := o.items()
-	under := groupNames(t, items, "Playback", "Libraries", "Picture", "Sound", "Account", "App")
+	under := groupNames(t, items, "Playback", "Libraries", "Picture", "Sound", "Extras", "Account", "App")
 	for _, label := range []string{"Show Films", "Show Shows", "Show Cartoons"} {
 		row := optionRow(o, label)
 		if under[label] != "Libraries" || row < 0 || !items[row].get() {

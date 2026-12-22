@@ -53,22 +53,24 @@ func groupNames(t *testing.T, items []option, names ...string) map[string]string
 }
 
 func TestOptionsGroups(t *testing.T) {
-	// the public groups: a supporter build adds its Extras group
+	// the public groups: a supporter build adds its rows to Extras, above
+	// the beta toggle
 	withExtraOptions(t, func(*App) []option { return nil })
 	a := betaTestApp(t)
 	a.Client = &jellyfin.Client{}
 	a.Display = DisplayCheck{INI: "MiSTer.ini", VRR: "off", DVI: true}
 	o := &Options{app: a}
 	items := o.items()
-	groups := []string{"Playback", "Picture", "Sound", "Account", "App"}
+	groups := []string{"Playback", "Picture", "Sound", "Extras", "Account", "App"}
 	under := groupNames(t, items, groups...)
 	for label, want := range map[string]string{
 		"Only show 4:3 media": "Playback", "Autoplay next episode": "Playback", "Skip intro and credits buttons": "Playback",
 		"Video bitrate": "Playback", "Direct play": "Playback",
 		"Video calibration (preview only)": "Picture", "Video crop": "Picture", "HDMI sound": "Picture",
-		"Theme music": "Sound",
-		"Sign out":    "Account",
-		"Updates":     "App", "Send a report": "App", "Version": "App",
+		"Theme music":        "Sound",
+		"Show beta features": "Extras",
+		"Sign out":           "Account",
+		"Updates":            "App", "Send a report": "App", "Version": "App",
 	} {
 		if got, ok := under[label]; !ok || got != want {
 			t.Errorf("%q under %q, want %q", label, got, want)

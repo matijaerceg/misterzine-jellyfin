@@ -127,10 +127,11 @@ func (o *Options) items() []option {
 		}, at: func() (int, int) { return cfg.menuAudioLevel(), 3 }, after: o.app.menuAudioSettingChanged},
 		optionGap(),
 	}...)
-	n := len(items)
-	if items = extraOptions(o.app, items); len(items) > n {
-		items = append(items, optionGap()) // the Extras group, when there are any
-	}
+	// the extras, then the toggle for the features still in beta (playlists
+	// and the queue, and any beta extra): free, and nothing to do with codes
+	items = extraOptions(o.app, items)
+	items = append(items, option{label: "Show beta features", get: func() bool { return cfg.ShowBeta }, set: func(v bool) { cfg.ShowBeta = v }, after: o.app.accessChanged})
+	items = append(items, optionGap())
 	if o.app.Client != nil && cfg.ServerURL != "" {
 		items = append(items, option{label: "Switch user", do: o.app.SwitchUser})
 	}
