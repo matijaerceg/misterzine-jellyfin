@@ -14,11 +14,7 @@ Features, what early access includes and the current version:
 
 ## Install
 
-The current release is a beta, published as a GitHub pre-release. Beta builds
-let you sign in and browse freely, but playback needs the shared MisterZine
-supporter code, available to supporters on
-[Patreon](https://www.patreon.com/MisterZine). Stable releases, once published,
-need no code. See [beta access](release/BETA_ACCESS.md).
+Public releases are free and need no code. Pre-release versions are paid early access through [Patreon](https://www.patreon.com/MisterZine): signing in and browsing work, but playback needs the shared MisterZine supporter code. See [beta access](release/BETA_ACCESS.md).
 
 You'll need a networked MiSTer running current MiSTer Linux with
 Python 3.9 or newer, some free space on the SD card (each installed release
@@ -32,16 +28,19 @@ The server must be reachable over IPv4. MiSTer Linux is built without IPv6, so
 no MiSTer app can reach a server that is only on IPv6: use the local network or
 an IPv4 route to the server.
 
-1. Download `MisterZine-Jellyfin-Install-Beta.sh` from
+1. Download the Public or Beta installer (`MisterZine-Jellyfin-Install-Public.sh`
+   or `MisterZine-Jellyfin-Install-Beta.sh`) from
    [Releases](https://github.com/matijaerceg/misterzine-jellyfin/releases) and
-   put it in the SD card's `Scripts` folder
+   put it in the SD card's `Scripts` folder. Choose Public for free releases or
+   Beta for paid early access, when available
 2. Run it from **Scripts**
 3. Open **MisterZine Jellyfin** from the MiSTer main menu
 4. Choose your server from those found on your network, or enter its address,
    then choose your user or sign in with Quick Connect or your user name and
    password
 
-Enter the supporter code when you first press Play. It is saved for next time.
+For an early-access build, enter the supporter code when you first press Play.
+It is saved for next time.
 
 If the installer or an update reports a download failure, check whether
 **Update All** or **Downloader** works on the same MiSTer. If they fail too, the
@@ -54,7 +53,7 @@ that message.
 CRT output is 480i or PAL 576i, with optional 240p/288p playback. HDMI supports
 480p, 576p and native output. Choose them in the core's OSD.
 
-This is unstable beta software. It talks to your real Jellyfin account:
+It talks to your real Jellyfin account:
 playback, watched marks and resume points change your library, and a bug could
 change them wrongly. Use it at your own risk; no responsibility is taken for
 what it does to your library or your MiSTer.

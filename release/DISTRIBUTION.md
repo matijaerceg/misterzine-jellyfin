@@ -76,8 +76,10 @@ from `current` when it is there and fall back to `releases` otherwise, so a
 catalogue written before `current` existed stays valid. The same release ID
 may appear in both slots, but not twice in one.
 
-Each publish writes its release to `current` and, unless the channel is
-listed in `legacy_pin`, to `releases` too. Publishing with `--pin-legacy`
+Each publish writes its release to `current`, and to `releases` too while no
+channel is listed in `legacy_pin`. Once one is, a channel without a frozen
+entry of its own gets none: old cards are offered only the frozen release and
+reach the other channel after installing it. Publishing with `--pin-legacy`
 freezes that release's `releases` entry and adds the channel to `legacy_pin`,
 for when older cards must keep installing one particular release. The frozen
 entry points at that release's own `release-db.json.zip` asset rather than
