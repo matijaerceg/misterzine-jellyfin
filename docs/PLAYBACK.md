@@ -198,20 +198,7 @@ Extra large (200%) for the drawn subtitles. Normal is 22-pixel type on the
 show at once. A change applies from the next subtitle painted, without a
 restart.
 
-ASS/SSA subtitles are always burned into the video by Jellyfin, preserving
-their styling, positioning, karaoke effects and drawings instead of converting
-them to plain text. This applies to embedded and external tracks, even when
-Jellyfin offers an SRT conversion. Picture subtitles (PGS, VobSub, DVB) are
-burned in too. The app requests a video transcode with the chosen subtitle index; this requires
-server-side video transcoding permission. The overlay fonts cover ASCII; Latin
-letters with accents (Latin-1 and Latin Extended-A) are drawn as their base
-letters. A text track in which more than one letter in twenty falls outside them (Cyrillic, Greek, Arabic, CJK and
-other scripts) is handed back to Jellyfin to burn in as well, with one restart,
-and is burned in from the start for the rest of the app's run. Jellyfin offers
-no per-request subtitle size or style for burn-in, and its burned subtitles
-scale with the picture, so the size setting does not change them, and cropping
-can cut them. Changing to or from a burned-in track restarts the stream; track
-changes preserve the position and pause state.
+ASS/SSA subtitles are always burned into the video by Jellyfin, preserving their styling, positioning, karaoke effects and drawings instead of converting them to plain text. This applies to embedded and external tracks, even when Jellyfin offers an SRT conversion. Picture subtitles (PGS, VobSub, DVB) are burned in too. The app requests a video transcode with the chosen subtitle index; this requires server-side video transcoding permission. The overlay fonts cover ASCII; Latin letters with accents (Latin-1 and Latin Extended-A) are drawn as their base letters. A text track in which more than one letter in twenty falls outside them (Cyrillic, Greek, Arabic, CJK and other scripts) is handed back to Jellyfin to burn in as well, with one restart, and is burned in from the start for the rest of the app's run. The same happens to a text track the app cannot fetch (the server refuses the request, or it fails) and to one that arrives with text but no cue the app can read; the log's `subtitles:` line gives the reason. A track that arrives empty is left alone. Jellyfin offers no per-request subtitle size or style for burn-in, and its burned subtitles scale with the picture, so the size setting does not change them, and cropping can cut them. Changing to or from a burned-in track restarts the stream; track changes preserve the position and pause state.
 
 ## Worker interface
 
