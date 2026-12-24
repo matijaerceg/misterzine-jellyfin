@@ -533,3 +533,264 @@ func listItems(l *listMode) []string {
 	}
 	return l.items
 }
+
+// burnGuard is a server and a player for the burn-in guard's tests: a film
+// with a text track (3) and a picture track (5), a PlaybackInfo that fails
+// for a burned-in subtitle when refuse says so, and a worker that cannot open
+// the stream (jfplay exit 4) when open says so of its URL.
+type burnGuard struct {
+	app      *App
+	player   *Player
+	status   string
+	mu       sync.Mutex
+	requests []string
+	launches int
+	child    *exec.Cmd
+}
+
+func newBurnGuard(t *testing.T, selected string, refuse func() bool, open func(url string) bool) *burnGuard {
+	t.Helper()
+	g := &burnGuard{app: &App{}}
+	stream := func(index, codec string, text bool) string {
+		return `{"Type":"Subtitle","Index":` + index + `,"Codec":"` + codec + `","IsDefault":` + strconv.FormatBool(index == selected) +
+			`,"IsTextSubtitleStream":` + strconv.FormatBool(text) + `,"SupportsExternalStream":true}`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/Items/film":
+			_, _ = w.Write([]byte(`{"Id":"film","Type":"Movie","MediaSources":[{"Id":"src","MediaStreams":[` +
+				stream("3", "srt", true) + `,` + stream("5", "pgs", false) + `]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			index, _ := body["SubtitleStreamIndex"].(float64)
+			burn := index >= 0 && body["EnableDirectPlay"] == false
+			g.mu.Lock()
+			if burn {
+				g.requests = append(g.requests, "burn")
+			} else {
+				g.requests = append(g.requests, "plain")
+			}
+			g.mu.Unlock()
+			if burn && refuse != nil && refuse() {
+				http.Error(w, "no", http.StatusInternalServerError)
+				return
+			}
+			if burn {
+				_, _ = w.Write([]byte(`{"PlaySessionId":"session","MediaSources":[{"Id":"src","TranscodingUrl":"/master.m3u8","TranscodingSubProtocol":"hls"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"PlaySessionId":"session","MediaSources":[{"Id":"src","Container":"mkv","SupportsDirectStream":true}]}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	g.status = dir + "/status"
+	g.player = &Player{Client: testClient(srv.URL, "synthetic-token", ""), Binary: "jfplay", Fifo: dir + "/fifo", Status: g.status, LogTo: dir + "/log",
+		DrawsSubtitle: g.app.drawsSubtitle, SubtitleLost: g.app.subtitleLost, LoseSubtitle: g.app.loseSubtitle}
+	g.player.exec = func(_ string, args ...string) *exec.Cmd {
+		cmd := exec.Command("sh", "-c", "printf 'state=playing\\nposition=25\\nduration=300\\n' > '"+g.status+"'; exec sleep 30")
+		if open != nil && !open(args[len(args)-1]) {
+			cmd = exec.Command("sh", "-c", "exit 4")
+		}
+		g.mu.Lock()
+		g.child = cmd
+		g.launches++
+		g.mu.Unlock()
+		return cmd
+	}
+	return g
+}
+
+func (g *burnGuard) start(t *testing.T) *Session {
+	t.Helper()
+	item, err := g.player.Client.Item(bg(), "film")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := g.player.Start(item, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.writeCommand = func(line string) {
+		if line != "stop" {
+			return
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.child != nil && g.child.Process != nil {
+			_ = g.child.Process.Kill()
+		}
+	}
+	t.Cleanup(s.Stop)
+	return s
+}
+
+func (g *burnGuard) launched() int { g.mu.Lock(); defer g.mu.Unlock(); return g.launches }
+
+func (g *burnGuard) asked() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return strings.Join(g.requests, " ")
+}
+
+// playing waits for the worker's first status and has the session read it.
+func (g *burnGuard) playing(t *testing.T, s *Session) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s.update(false)
+		s.mu.Lock()
+		started := s.started
+		s.mu.Unlock()
+		if started {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the worker never reported a picture")
+}
+
+func burnedURL(url string) bool { return strings.Contains(url, "master.m3u8") }
+
+// A server that refuses a text track's file may fail to burn it in as
+// well. The film then plays without the subtitle, as it did before the app
+// asked for the burn-in, and the track is held as lost until picked anew.
+func TestBurnInTheServerRefusesPlaysWithoutTheSubtitle(t *testing.T) {
+	g := newBurnGuard(t, "3", func() bool { return true }, nil)
+	g.app.undrawable("film", "3") // its file was refused: the server is to burn it in
+	s := g.start(t)
+	if strings.Count(g.asked(), "burn") != 1 || g.launched() != 1 || !s.direct || s.burned != "-1" {
+		t.Fatalf("asked %q, launches %d, direct %v, burned %q: want the film as stored after one refused burn-in", g.asked(), g.launched(), s.direct, s.burned)
+	}
+	if !g.app.subtitleLost("film", "3") || s.state.SubtitleStream != "3" {
+		t.Fatalf("lost %v, reported subtitle %q: want the track lost and still the selected one", g.app.subtitleLost("film", "3"), s.state.SubtitleStream)
+	}
+	g.playing(t, s)
+	if !g.app.subtitleLost("film", "3") || s.subTrial != "" {
+		t.Fatalf("after a picture: lost %v, trial %q", g.app.subtitleLost("film", "3"), s.subTrial)
+	}
+	// a seek asks for no burn-in again
+	s.Send("tracks -1 3 40")
+	if strings.Count(g.asked(), "burn") != 1 {
+		t.Fatalf("a lost track was asked for again: %q", g.asked())
+	}
+	g.app.retrySubtitle("film", "3")
+	sub := jellyfin.Stream{ID: "3", Text: true}
+	if g.app.subtitleLost("film", "3") || !g.app.drawsSubtitle("film", sub) {
+		t.Fatal("picking the track anew did not give it another try")
+	}
+}
+
+// The same when the server takes the decision and then fails the stream:
+// the worker cannot open it, and the session starts once more without.
+func TestBurnInThatDoesNotOpenPlaysWithoutTheSubtitle(t *testing.T) {
+	g := newBurnGuard(t, "3", nil, func(url string) bool { return !burnedURL(url) })
+	g.app.undrawable("film", "3")
+	s := g.start(t)
+	deadline := time.Now().Add(5 * time.Second)
+	for g.launched() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	g.playing(t, s)
+	select {
+	case err := <-s.Done:
+		t.Fatalf("playback ended: %v", err)
+	default:
+	}
+	if g.launched() != 2 || !g.app.subtitleLost("film", "3") || s.burned != "-1" {
+		t.Fatalf("launches %d, lost %v, burned %q: want a second start without the subtitle", g.launched(), g.app.subtitleLost("film", "3"), s.burned)
+	}
+}
+
+// A stream that fails without the subtitle too says nothing about the
+// subtitle: playback ends with its error and the track is not held as lost.
+func TestBurnInGuardLeavesAStreamThatNeverOpens(t *testing.T) {
+	g := newBurnGuard(t, "3", nil, func(string) bool { return false })
+	g.app.undrawable("film", "3")
+	s := g.start(t)
+	select {
+	case err := <-s.Done:
+		if err == nil {
+			t.Fatal("playback ended without an error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("playback did not end")
+	}
+	if g.launched() != 2 || g.app.subtitleLost("film", "3") {
+		t.Fatalf("launches %d, lost %v: want one try without the subtitle and the track not lost", g.launched(), g.app.subtitleLost("film", "3"))
+	}
+}
+
+// A picture track is not the app's to give up, and neither is a burn-in
+// that has shown a picture: their failures end playback as before.
+func TestBurnInGuardKeepsToTextTracksNotYetShown(t *testing.T) {
+	t.Run("picture track", func(t *testing.T) {
+		g := newBurnGuard(t, "5", nil, func(url string) bool { return !burnedURL(url) })
+		s := g.start(t)
+		select {
+		case err := <-s.Done:
+			if err == nil {
+				t.Fatal("playback ended without an error")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("playback did not end")
+		}
+		if g.launched() != 1 || g.app.subtitleLost("film", "5") {
+			t.Fatalf("launches %d, lost %v", g.launched(), g.app.subtitleLost("film", "5"))
+		}
+	})
+	t.Run("shown burn-in", func(t *testing.T) {
+		var mu sync.Mutex
+		fail := false
+		g := newBurnGuard(t, "3", nil, func(string) bool { mu.Lock(); defer mu.Unlock(); return !fail })
+		g.app.undrawable("film", "3")
+		s := g.start(t)
+		g.playing(t, s)
+		mu.Lock()
+		fail = true
+		mu.Unlock()
+		s.Send("seek 100")
+		select {
+		case err := <-s.Done:
+			if err == nil {
+				t.Fatal("playback ended without an error")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("playback did not end")
+		}
+		if g.launched() != 2 || g.app.subtitleLost("film", "3") {
+			t.Fatalf("launches %d, lost %v: want the failed seek left alone", g.launched(), g.app.subtitleLost("film", "3"))
+		}
+	})
+}
+
+// The playback screen says so where the subtitles would be, for a while,
+// and picking the track anew gives it another try.
+func TestPlayingSaysASubtitleIsLost(t *testing.T) {
+	p, c, sent, now := subtitledPlaying(t)
+	p.subsFor, p.subs = "", nil
+	p.app.undrawable("film", "3")
+	p.app.loseSubtitle("film", "3", true)
+	tickAt(p, c, now)
+	p.painter.flush()
+	if !isSubtitleKey(p.last) || !strings.Contains(p.last, subtitleLostText) || !c.shown {
+		t.Fatalf("a lost track shows %q", p.last)
+	}
+	if len(*sent) != 0 {
+		t.Fatalf("a lost track was asked for: %q", *sent)
+	}
+	tickAt(p, c, now.Add(subtitleLostShow+time.Second))
+	p.painter.flush()
+	if p.last != "" || c.shown {
+		t.Fatalf("the notice stayed: showing %q", p.last)
+	}
+	p.app.selectStream(p.item, "Subtitles", 0)
+	if p.app.subtitleLost("film", "3") || !p.app.drawsSubtitle("film", p.item.Subs[0]) {
+		t.Fatal("picking the track anew did not give it another try")
+	}
+}

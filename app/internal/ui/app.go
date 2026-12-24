@@ -205,6 +205,9 @@ func New(c *jellyfin.Client, out Presenter, player *Player, lg *log.Logger) *App
 	if player != nil && player.DrawsSubtitle == nil {
 		player.DrawsSubtitle = a.drawsSubtitle
 	}
+	if player != nil && player.SubtitleLost == nil && player.LoseSubtitle == nil {
+		player.SubtitleLost, player.LoseSubtitle = a.subtitleLost, a.loseSubtitle
+	}
 	// more Ps than cores so a decoding worker can never hold the drawing
 	// loop off the scheduler; the OS then arbitrates by thread priority
 	runtime.GOMAXPROCS(4)
@@ -1341,6 +1344,9 @@ func (a *App) selectStream(it *jellyfin.Item, kind string, i int) {
 	}
 	for k := range streams {
 		streams[k].Selected = k == i
+	}
+	if kind == "Subtitles" && id != "-1" {
+		a.retrySubtitle(it.ID, id) // picked anew: a lost track gets another try
 	}
 	if a.Cfg == nil {
 		return

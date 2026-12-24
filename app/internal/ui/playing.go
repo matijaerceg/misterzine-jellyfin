@@ -125,10 +125,14 @@ type Playing struct {
 	subsGen  int
 	subsDone chan subtitleFetch
 	posAt    time.Time
-	subSize  int      // the size and lines of the subtitle panel last put up
-	subLines []string // (last is its key), compared without building one
-	subBox   bool     // whether that panel had the box
-	subPaint subtitlePaint
+	// the selected track the server could neither send nor burn in, and
+	// until when the screen says so (lostNotice)
+	lostFor   string
+	lostUntil time.Time
+	subSize   int      // the size and lines of the subtitle panel last put up
+	subLines  []string // (last is its key), compared without building one
+	subBox    bool     // whether that panel had the box
+	subPaint  subtitlePaint
 	// panelKey's last answer and what it was made from
 	panelFor  panelState
 	panelText string

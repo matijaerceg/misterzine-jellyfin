@@ -39,6 +39,12 @@ type Player struct {
 	// then asked for without subtitles. nil, or false, has the server burn
 	// the track into a transcode.
 	DrawsSubtitle func(itemID string, s jellyfin.Stream) bool
+	// SubtitleLost reports whether a subtitle track of an item is one the
+	// server could not burn in either (subtitles.go): the stream is then
+	// asked for without it. LoseSubtitle records that, or takes it back.
+	// nil leaves a burn-in that fails to end playback with its error.
+	SubtitleLost func(itemID, id string) bool
+	LoseSubtitle func(itemID, id string, lost bool)
 	// Capture is where jfplay saves the video of a playback that showed no
 	// picture; "" saves nothing, and the app leaves it so (a test build sets it).
 	Capture    string
@@ -104,6 +110,11 @@ type Session struct {
 	// burned is the subtitle track the running stream has burned in, "-1"
 	// for none (burnedSubtitle).
 	burned string
+	// burnShown is the burned-in track this session has shown a picture
+	// with: a later failure of that stream is not the subtitle's doing.
+	// subTrial is the text track given up as lost (loseSubtitle) while the
+	// stream without it has yet to show a picture; mu guards both.
+	burnShown, subTrial string
 	// kbps is the video cap More > Video bitrate chose during this session
 	// (0: the Player's Kbps). It travels with the command, so the worker
 	// never reads the settings the UI thread writes.
@@ -367,10 +378,17 @@ func selectedStreams(item *jellyfin.Item) (audio, subtitle string) {
 }
 
 // burnedSubtitle is the subtitle track the server is to burn into the
-// stream for the selected one: "-1" for none, and for a track the app
-// draws itself, which leaves the stream free to play as stored.
+// stream for the selected one: "-1" for none, for a track the app draws
+// itself, which leaves the stream free to play as stored, and for one the
+// server could not burn in (loseSubtitle).
 func (s *Session) burnedSubtitle(selected string) string {
-	if selected == "-1" || s.p.DrawsSubtitle == nil {
+	if selected == "-1" {
+		return selected
+	}
+	if s.p.SubtitleLost != nil && s.p.SubtitleLost(s.item.ID, selected) {
+		return "-1"
+	}
+	if s.p.DrawsSubtitle == nil {
 		return selected
 	}
 	for _, st := range s.item.Subs {
@@ -397,15 +415,28 @@ func (s *Session) startContext(offset int, reuseDirect bool, ctx context.Context
 		force, small := s.forceTranscode || !p.directPlay(), s.smallTranscode
 		s.mu.Unlock()
 		burn := s.burnedSubtitle(subtitle)
-		info, err := s.playbackInfo(ctx, kbps, offset, audio, burn, force, small)
+		ask := func() (*jellyfin.PlaybackInfo, error) {
+			info, err := s.playbackInfo(ctx, kbps, offset, audio, burn, force, small)
+			if err == nil && burn != "-1" && info.MediaSources[0].TranscodingURL == "" {
+				err = fmt.Errorf("Jellyfin did not offer a subtitle transcode; check this user's transcoding permissions")
+			}
+			return info, err
+		}
+		info, err := ask()
+		if err != nil && ctx.Err() == nil && serverRefused(err) && s.loseSubtitle(burn) {
+			// the server answered, and not with a stream: once more without
+			// the text subtitle it was to burn in
+			s.logf("no stream with subtitle %s burned in (%v); asking for it without", burn, err)
+			burn = "-1"
+			if info, err = ask(); err != nil {
+				s.failSubtitleTrial()
+			}
+		}
 		if err != nil {
 			return err
 		}
 		src := info.MediaSources[0]
 		s.surroundSource = mediaSourceSurround(src, s.item, audio)
-		if burn != "-1" && src.TranscodingURL == "" {
-			return fmt.Errorf("Jellyfin did not offer a subtitle transcode; check this user's transcoding permissions")
-		}
 		s.mu.Lock() // Direct reads it from the UI thread
 		s.direct = (src.SupportsDirectPlay || src.SupportsDirectStream) && src.TranscodingURL == ""
 		s.videoCopy = src.VideoCopy
@@ -565,7 +596,7 @@ func (s *Session) startContext(offset int, reuseDirect bool, ctx context.Context
 		current, closing := s.cmd == cmd, s.closing
 		s.mu.Unlock()
 		if current && !closing {
-			if s.fallbackLocked(err) || s.noPictureFallbackLocked(err) || s.smallOpenRetryLocked(err) {
+			if s.fallbackLocked(err) || s.noPictureFallbackLocked(err) || s.smallOpenRetryLocked(err) || s.subtitleFallbackLocked(err) {
 				return
 			}
 			s.finishLocked(s.workerExitError(s.streamLostLocked(err, gateway)))
@@ -742,6 +773,8 @@ func (s *Session) updateLocked(report bool) {
 	state, started, ps := st["state"], s.started, s.state
 	if state == "playing" && !s.started {
 		s.started = true
+		// a picture: the burn-in works, or the stream without a lost one does
+		s.burnShown, s.subTrial = s.burned, ""
 	}
 	s.mu.Unlock()
 	if state == "playing" && !started {
@@ -1279,6 +1312,7 @@ func (s *Session) finishLocked(err error) {
 	s.mu.Lock()
 	stopped := s.stopRequested
 	s.mu.Unlock()
+	s.failSubtitleTrial() // no picture without the subtitle either
 	if err != nil && !stopped {
 		s.preserveFailureLog()
 	}
