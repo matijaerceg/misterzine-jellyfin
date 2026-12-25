@@ -1,3 +1,12 @@
+# MisterZine Jellyfin 1.0.1
+
+- A text subtitle the app cannot fetch or read is now handed to the server to burn into the video, instead of showing nothing. If the server cannot do that either, the video plays without it and the playback screen says so for a few seconds.
+- Reports now record how the audio played: whether it ran empty, came late or had gaps, and when. One report is then enough to tell where crackling or dropouts come from.
+
+Update through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the previous release’s FPGA core with an updated app and playback worker.
+
+Verified on MiSTer Pi with an in-app update from 1.0.0, ordinary playback and the audio lines in a report.
+
 # MisterZine Jellyfin 1.0.0
 
 The first stable release.
