@@ -21,20 +21,20 @@
       }
     },
     "public": {
-      "id": "public-1.0.0",
-      "version": "1.0.0",
+      "id": "public-1.0.1",
+      "version": "1.0.1",
       "channel": "public",
-      "notes": "# MisterZine Jellyfin 1.0.0\n\nThe first stable release.\n\n- Playback is free: nothing needs a code to play, and the BETA mark is gone. A MisterZine code from Patreon unlocks the supporter extras, and a code already entered keeps working.\n- New supporter screensavers under **Options > Screensaver**: **Starfield**, **Bouncing lines** and **Flying MiSTers**. Any MisterZine code unlocks them, so a card that already has the screensavers has these three too.\n- **Options > Clear video calibration** puts the picture back where it was before any calibration. Pushing every edge back out in **Video calibration** does the same.\n- New, in beta: saved Jellyfin video playlists and a play queue. Turn on **Options > Show beta features** to try them.\n- **Playlists** in the menu lists your saved video playlists. Play one from the top, shuffle it, or start from any title; stopping returns to the playlist with **Resume playlist** selected.\n- **Add to queue** on a movie or episode page builds a lineup. **View queue** reorders, removes and starts titles, and playing something else in between returns to the title you interrupted.\n- During playback, press Down on the video (twice with the controls showing) to see the queue and jump to another title.\n- The queue lasts until you finish it, switch user or server, or exit the app. Your saved Jellyfin playlists are never changed.\n- With **Show beta features** off, nothing changes.\n\nA beta install updates to it through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the beta.15 FPGA core with an updated app and playback worker.\n\nVerified on MiSTer Pi with playlist play, shuffle, resume and jumps, queue add, reorder, remove and clear, and ordinary playback with the option off.\n",
-      "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.0/MisterZine-Jellyfin-public-1.0.0.zip",
+      "notes": "# MisterZine Jellyfin 1.0.1\n\n- A text subtitle the app cannot fetch or read is now handed to the server to burn into the video, instead of showing nothing. If the server cannot do that either, the video plays without it and the playback screen says so for a few seconds.\n- Reports now record how the audio played: whether it ran empty, came late or had gaps, and when. One report is then enough to tell where crackling or dropouts come from.\n\nUpdate through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the previous release\u2019s FPGA core with an updated app and playback worker.\n\nVerified on MiSTer Pi with an in-app update from 1.0.0, ordinary playback and the audio lines in a report.\n",
+      "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.1/MisterZine-Jellyfin-public-1.0.1.zip",
       "db_url": "https://raw.githubusercontent.com/matijaerceg/misterzine-jellyfin/distribution/public.json.zip",
-      "size": 14602007,
-      "sha256": "95f568b1f3c6d0c92e6ce0957ddb9fe664bfe7a5c54a6df6628de2fa15651846",
+      "size": 14608184,
+      "sha256": "18e5f7251f37891b65373ab1dd65f75a1e8948ae638665637d030b9c11b113ad",
       "access": null,
       "source": {
-        "filename": "MisterZine-Jellyfin-Source-public-1.0.0.zip",
-        "size": 139185917,
-        "sha256": "f02ce2939800513fb2a8adb339b68d206179714d2d1e6a42453f5cf58f0ba3af",
-        "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.0/MisterZine-Jellyfin-Source-public-1.0.0.zip"
+        "filename": "MisterZine-Jellyfin-Source-public-1.0.1.zip",
+        "size": 139197417,
+        "sha256": "802e229763df5afd7a354d70cc793f108ab189fce6a2f90a6e6d15a27ed6bf58",
+        "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.1/MisterZine-Jellyfin-Source-public-1.0.1.zip"
       }
     }
   },
@@ -59,20 +59,20 @@
       }
     },
     "public": {
-      "id": "public-1.0.0",
-      "version": "1.0.0",
+      "id": "public-1.0.1",
+      "version": "1.0.1",
       "channel": "public",
-      "notes": "# MisterZine Jellyfin 1.0.0\n\nThe first stable release.\n\n- Playback is free: nothing needs a code to play, and the BETA mark is gone. A MisterZine code from Patreon unlocks the supporter extras, and a code already entered keeps working.\n- New supporter screensavers under **Options > Screensaver**: **Starfield**, **Bouncing lines** and **Flying MiSTers**. Any MisterZine code unlocks them, so a card that already has the screensavers has these three too.\n- **Options > Clear video calibration** puts the picture back where it was before any calibration. Pushing every edge back out in **Video calibration** does the same.\n- New, in beta: saved Jellyfin video playlists and a play queue. Turn on **Options > Show beta features** to try them.\n- **Playlists** in the menu lists your saved video playlists. Play one from the top, shuffle it, or start from any title; stopping returns to the playlist with **Resume playlist** selected.\n- **Add to queue** on a movie or episode page builds a lineup. **View queue** reorders, removes and starts titles, and playing something else in between returns to the title you interrupted.\n- During playback, press Down on the video (twice with the controls showing) to see the queue and jump to another title.\n- The queue lasts until you finish it, switch user or server, or exit the app. Your saved Jellyfin playlists are never changed.\n- With **Show beta features** off, nothing changes.\n\nA beta install updates to it through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the beta.15 FPGA core with an updated app and playback worker.\n\nVerified on MiSTer Pi with playlist play, shuffle, resume and jumps, queue add, reorder, remove and clear, and ordinary playback with the option off.\n",
-      "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.0/MisterZine-Jellyfin-public-1.0.0.zip",
+      "notes": "# MisterZine Jellyfin 1.0.1\n\n- A text subtitle the app cannot fetch or read is now handed to the server to burn into the video, instead of showing nothing. If the server cannot do that either, the video plays without it and the playback screen says so for a few seconds.\n- Reports now record how the audio played: whether it ran empty, came late or had gaps, and when. One report is then enough to tell where crackling or dropouts come from.\n\nUpdate through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the previous release\u2019s FPGA core with an updated app and playback worker.\n\nVerified on MiSTer Pi with an in-app update from 1.0.0, ordinary playback and the audio lines in a report.\n",
+      "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.1/MisterZine-Jellyfin-public-1.0.1.zip",
       "db_url": "https://raw.githubusercontent.com/matijaerceg/misterzine-jellyfin/distribution/public.json.zip",
-      "size": 14602007,
-      "sha256": "95f568b1f3c6d0c92e6ce0957ddb9fe664bfe7a5c54a6df6628de2fa15651846",
+      "size": 14608184,
+      "sha256": "18e5f7251f37891b65373ab1dd65f75a1e8948ae638665637d030b9c11b113ad",
       "access": null,
       "source": {
-        "filename": "MisterZine-Jellyfin-Source-public-1.0.0.zip",
-        "size": 139185917,
-        "sha256": "f02ce2939800513fb2a8adb339b68d206179714d2d1e6a42453f5cf58f0ba3af",
-        "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.0/MisterZine-Jellyfin-Source-public-1.0.0.zip"
+        "filename": "MisterZine-Jellyfin-Source-public-1.0.1.zip",
+        "size": 139197417,
+        "sha256": "802e229763df5afd7a354d70cc793f108ab189fce6a2f90a6e6d15a27ed6bf58",
+        "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.1/MisterZine-Jellyfin-Source-public-1.0.1.zip"
       }
     }
   }
