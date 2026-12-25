@@ -163,6 +163,7 @@ func run() int {
 	// watchdog may still be reading it as the app stops, and exiting unmaps it.
 	player := &ui.Player{Client: client, Binary: *playerPath, Fifo: "/tmp/jfplay.ctl", LogTo: filepath.Join(os.TempDir(), "jfplay.log"),
 		Status: "/tmp/jfplay.status", Kbps: cfg.BitrateKbps, DirectPlay: cfg.DirectPlay, Boost: cfg.AudioBoostValue, Hide: r.Hide}
+	player.AudioLog = func(line string) { lg.Printf("play %s", line) }
 	app := ui.New(client, r, player, lg)
 	player.Crop = app.VideoCrop
 	if r.GeometrySupported() {
