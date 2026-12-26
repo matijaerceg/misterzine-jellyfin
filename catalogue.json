@@ -21,20 +21,20 @@
       }
     },
     "public": {
-      "id": "public-1.0.1",
-      "version": "1.0.1",
+      "id": "public-1.0.2",
+      "version": "1.0.2",
       "channel": "public",
-      "notes": "# MisterZine Jellyfin 1.0.1\n\n- A text subtitle the app cannot fetch or read is now handed to the server to burn into the video, instead of showing nothing. If the server cannot do that either, the video plays without it and the playback screen says so for a few seconds.\n- Reports now record how the audio played: whether it ran empty, came late or had gaps, and when. One report is then enough to tell where crackling or dropouts come from.\n\nUpdate through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the previous release\u2019s FPGA core with an updated app and playback worker.\n\nVerified on MiSTer Pi with an in-app update from 1.0.0, ordinary playback and the audio lines in a report.\n",
-      "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.1/MisterZine-Jellyfin-public-1.0.1.zip",
+      "notes": "# MisterZine Jellyfin 1.0.2\n\n- Reports now also record which audio the server sends (codec, sample rate, channels) and how the decoded sound measured: its peak level, clipping, and how often the surround boost\u2019s limiter stepped in. With the timing lines from 1.0.1, one report shows whether crackling is in the sound that arrives or comes after it.\n\nUpdate through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the previous release\u2019s FPGA core with an updated app and playback worker.\n\nThe new report lines were checked on MiSTer Pi with a test build of the playback worker.\n",
+      "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.2/MisterZine-Jellyfin-public-1.0.2.zip",
       "db_url": "https://raw.githubusercontent.com/matijaerceg/misterzine-jellyfin/distribution/public.json.zip",
-      "size": 14608184,
-      "sha256": "18e5f7251f37891b65373ab1dd65f75a1e8948ae638665637d030b9c11b113ad",
+      "size": 14609999,
+      "sha256": "bd162930243704ae233c9412133bd53de4b83bb1d7c11751d2d13c595bdc93f2",
       "access": null,
       "source": {
-        "filename": "MisterZine-Jellyfin-Source-public-1.0.1.zip",
-        "size": 139197417,
-        "sha256": "802e229763df5afd7a354d70cc793f108ab189fce6a2f90a6e6d15a27ed6bf58",
-        "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.1/MisterZine-Jellyfin-Source-public-1.0.1.zip"
+        "filename": "MisterZine-Jellyfin-Source-public-1.0.2.zip",
+        "size": 139202518,
+        "sha256": "0a3b6bb11abd756ecab1dec44678815a4705778a40eb6d33a21819cb16f0a7be",
+        "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.2/MisterZine-Jellyfin-Source-public-1.0.2.zip"
       }
     }
   },
@@ -59,20 +59,20 @@
       }
     },
     "public": {
-      "id": "public-1.0.1",
-      "version": "1.0.1",
+      "id": "public-1.0.2",
+      "version": "1.0.2",
       "channel": "public",
-      "notes": "# MisterZine Jellyfin 1.0.1\n\n- A text subtitle the app cannot fetch or read is now handed to the server to burn into the video, instead of showing nothing. If the server cannot do that either, the video plays without it and the playback screen says so for a few seconds.\n- Reports now record how the audio played: whether it ran empty, came late or had gaps, and when. One report is then enough to tell where crackling or dropouts come from.\n\nUpdate through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the previous release\u2019s FPGA core with an updated app and playback worker.\n\nVerified on MiSTer Pi with an in-app update from 1.0.0, ordinary playback and the audio lines in a report.\n",
-      "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.1/MisterZine-Jellyfin-public-1.0.1.zip",
+      "notes": "# MisterZine Jellyfin 1.0.2\n\n- Reports now also record which audio the server sends (codec, sample rate, channels) and how the decoded sound measured: its peak level, clipping, and how often the surround boost\u2019s limiter stepped in. With the timing lines from 1.0.1, one report shows whether crackling is in the sound that arrives or comes after it.\n\nUpdate through **Options > Updates**; a new install uses `MisterZine-Jellyfin-Install-Public.sh`. Settings, calibration and saved supporter access are preserved. This update reuses the previous release\u2019s FPGA core with an updated app and playback worker.\n\nThe new report lines were checked on MiSTer Pi with a test build of the playback worker.\n",
+      "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.2/MisterZine-Jellyfin-public-1.0.2.zip",
       "db_url": "https://raw.githubusercontent.com/matijaerceg/misterzine-jellyfin/distribution/public.json.zip",
-      "size": 14608184,
-      "sha256": "18e5f7251f37891b65373ab1dd65f75a1e8948ae638665637d030b9c11b113ad",
+      "size": 14609999,
+      "sha256": "bd162930243704ae233c9412133bd53de4b83bb1d7c11751d2d13c595bdc93f2",
       "access": null,
       "source": {
-        "filename": "MisterZine-Jellyfin-Source-public-1.0.1.zip",
-        "size": 139197417,
-        "sha256": "802e229763df5afd7a354d70cc793f108ab189fce6a2f90a6e6d15a27ed6bf58",
-        "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.1/MisterZine-Jellyfin-Source-public-1.0.1.zip"
+        "filename": "MisterZine-Jellyfin-Source-public-1.0.2.zip",
+        "size": 139202518,
+        "sha256": "0a3b6bb11abd756ecab1dec44678815a4705778a40eb6d33a21819cb16f0a7be",
+        "url": "https://github.com/matijaerceg/misterzine-jellyfin/releases/download/v1.0.2/MisterZine-Jellyfin-Source-public-1.0.2.zip"
       }
     }
   }
