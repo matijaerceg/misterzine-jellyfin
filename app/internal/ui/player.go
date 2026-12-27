@@ -83,6 +83,8 @@ type Session struct {
 	direct, fullTimeline, started, closing bool
 	pausePending                           bool
 	gateway                                *jellyfin.Gateway
+	preparedClient                         *jellyfin.Client // origin of a speculative title session
+	initialSettings                        *streamSettings  // held until preparation hands off to the worker
 	url                                    string
 	writeCommand                           func(string)
 	Done                                   chan error
@@ -204,6 +206,78 @@ func (p *Player) StartAsync(item *jellyfin.Item, offset int) (*Session, error) {
 // once the start has read its record (settleVersion); a negative offset is
 // then the settled version's resume point.
 func (p *Player) StartAsyncSettling(item *jellyfin.Item, offset int, rule *versionRule) (*Session, error) {
+	return p.startAsync(item, offset, rule, nil)
+}
+
+func (p *Player) newAsyncSession(item *jellyfin.Item, rule *versionRule) *Session {
+	p.startReporter()
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Session{
+		p:              p,
+		item:           copyPlaybackItem(item),
+		rule:           rule,
+		versionSettled: rule == nil,
+		async:          true,
+		ctx:            ctx,
+		cancel:         cancel,
+		Done:           make(chan error, 1),
+		reported:       make(chan struct{}),
+		uiWake:         make(chan struct{}, 1),
+	}
+}
+
+// A prepared title owns its session until playback takes it or discards it.
+// Preparation can run while the current worker still owns the log, FIFO and status.
+type preparedTitle struct {
+	session *Session
+	ready   chan error
+}
+
+func (p *Player) prepareTitle(item *jellyfin.Item, rule *versionRule) *preparedTitle {
+	s := p.newAsyncSession(item, rule)
+	s.preparedClient = p.Client
+	settings := s.streamSettings()
+	s.initialSettings = &settings
+	title := &preparedTitle{session: s, ready: make(chan error, 1)}
+	go func() {
+		if _, err := s.prepareStream(0); err != nil {
+			title.ready <- err
+			return
+		}
+		gateway, err := s.gatewayForStream(s.ctx)
+		if err != nil {
+			title.ready <- nil // launch can retry the gateway
+			return
+		}
+		s.gateway = gateway
+		raw := s.url // a restart can replace the URL after handoff
+		// Playback can start as soon as the stream is resolved. The first
+		// request takes a ready buffer or goes straight to the server.
+		title.ready <- nil
+		gateway.Prebuffer(s.ctx, raw)
+	}()
+	return title
+}
+
+// A canceled intro must release any transcode the server already opened.
+func (t *preparedTitle) discard() {
+	s := t.session
+	s.cancel()
+	go func() {
+		<-t.ready
+		s.failSubtitleTrial() // the title never showed a picture without the subtitle
+		if s.gateway != nil {
+			s.gateway.Close()
+		}
+		if s.state.PlaySessionID != "" {
+			s.p.reportAsync(func() {
+				_ = s.preparedClient.AbandonPlayback(context.Background(), s.state)
+			}, false)
+		}
+	}()
+}
+
+func (p *Player) startAsync(item *jellyfin.Item, offset int, rule *versionRule, title *preparedTitle) (*Session, error) {
 	if p.Access != nil {
 		if err := p.Access(); err != nil {
 			return nil, err
@@ -219,28 +293,51 @@ func (p *Player) StartAsyncSettling(item *jellyfin.Item, offset int, rule *versi
 	if err != nil {
 		return nil, fmt.Errorf("cannot open playback log: %w", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &Session{p: p, item: copyPlaybackItem(item), lf: lf, Done: make(chan error, 1), reported: make(chan struct{}), async: true, ctx: ctx, cancel: cancel, uiWake: make(chan struct{}, 1),
-		rule: rule, versionSettled: rule == nil}
+	var s *Session
+	if title != nil {
+		s = title.session
+	} else {
+		s = p.newAsyncSession(item, rule)
+	}
 	_ = os.Remove(p.Status) // never let a canceled start consume an old session's position.
-	p.startReporter()
 	// Reserve the lifecycle before publishing the session to command callers.
 	// An immediate seek must wait for initial startup, not launch ahead of it.
 	s.opMu.Lock()
 	go s.runUICommands()
 	go func() {
-		offset := s.settleVersion(ctx, offset)
-		err := s.startContext(offset, false, ctx)
-		s.opMu.Unlock()
-		if err != nil {
-			s.opMu.Lock()
-			s.finishLocked(s.suppressStopCancellation(err))
-			s.opMu.Unlock()
-			return
+		var err error
+		if title != nil {
+			err = <-title.ready
+			s.initialSettings = nil
 		}
-		go s.watch()
+		s.lf = lf
+		if s.ctx.Err() != nil {
+			err = s.ctx.Err()
+		} else if title != nil && err == nil {
+			s.logf("local intro: using prepared title stream")
+		} else {
+			offset, err = s.prepareStream(offset)
+		}
+		if err == nil {
+			err = s.launch(offset, s.ctx)
+		}
+		if err != nil {
+			s.finishLocked(s.suppressStopCancellation(err))
+		}
+		s.opMu.Unlock()
+		if err == nil {
+			go s.watch()
+		}
 	}()
 	return s, nil
+}
+
+// A canceled preparation can outlive a switch to a different server or user.
+func (s *Session) client() *jellyfin.Client {
+	if s.preparedClient != nil {
+		return s.preparedClient
+	}
+	return s.p.Client
 }
 
 func copyPlaybackItem(item *jellyfin.Item) *jellyfin.Item {
@@ -260,11 +357,12 @@ func copyPlaybackItem(item *jellyfin.Item) *jellyfin.Item {
 // start at: a negative one is the item's resume point.
 func (s *Session) settleVersion(ctx context.Context, offset int) int {
 	if r := s.rule; r != nil {
-		fresh, err := s.p.Client.Item(ctx, s.item.ID)
+		fresh, err := s.client().Item(ctx, s.item.ID)
 		if err != nil {
 			s.logf("versions: %v", err)
 		} else if len(fresh.Versions) > 1 && fresh.Versions[0].Detailed() {
-			i, why := preferVersion(fresh.Versions, versionRecord(r.records, fresh), r.kind, versionPlays(s.capKbps(), s.p.directPlay()))
+			settings := s.streamSettings()
+			i, why := preferVersion(fresh.Versions, versionRecord(r.records, fresh), r.kind, versionPlays(settings.kbps, settings.direct))
 			fresh.UseVersion(fresh.Versions[i].ID)
 			if ch := r.streams; ch != nil {
 				markChoice(fresh.Audio, ch.Audio, ch.AudioLang)
@@ -324,19 +422,28 @@ func (s *Session) Versions() []jellyfin.Version {
 	return append([]jellyfin.Version(nil), s.item.Versions...)
 }
 
-// capKbps is the video cap a start asks for: More's choice for this
-// session, else the setting.
-func (s *Session) capKbps() int {
-	kbps := 0
+type streamSettings struct {
+	kbps   int
+	direct bool
+}
+
+// Preparation may still be resolving a version after the viewer cancels
+// and returns to Options. Use the snapshot taken on the UI thread until
+// handoff. Later restarts pick up changes made in More.
+func (s *Session) streamSettings() streamSettings {
+	if s.initialSettings != nil {
+		return *s.initialSettings
+	}
+	settings := streamSettings{direct: s.p.directPlay()}
 	if s.p.Kbps != nil {
-		kbps = s.p.Kbps()
+		settings.kbps = s.p.Kbps()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.kbps > 0 {
-		kbps = s.kbps
+		settings.kbps = s.kbps
 	}
-	return kbps
+	return settings
 }
 
 func (p *Player) startReporter() {
@@ -402,8 +509,28 @@ func (s *Session) burnedSubtitle(selected string) string {
 	return selected
 }
 
+// prepareStream settles the initial version and resolves its stream before
+// launch. A negative offset uses the selected version's resume point.
+func (s *Session) prepareStream(offset int) (int, error) {
+	offset = s.settleVersion(s.ctx, offset)
+	return offset, s.resolveStream(offset, s.ctx)
+}
+
 func (s *Session) startContext(offset int, reuseDirect bool, ctx context.Context) error {
-	p := s.p
+	if !reuseDirect {
+		if err := s.resolveStream(offset, ctx); err != nil {
+			return err
+		}
+	}
+	if s.gateway != nil {
+		s.gateway.Close()
+		s.gateway = nil
+	}
+	return s.launch(offset, ctx)
+}
+
+// Resolve the stream separately from opening the worker's shared files and core.
+func (s *Session) resolveStream(offset int, ctx context.Context) error {
 	// A replacement worker should inherit the session's pause state. A newly
 	// created session starts with the zero value, so this also leaves startup
 	// behavior unchanged.
@@ -411,77 +538,91 @@ func (s *Session) startContext(offset int, reuseDirect bool, ctx context.Context
 	paused := s.state.Paused
 	s.mu.Unlock()
 	audio, subtitle := selectedStreams(s.item)
-	base, inFile := offset, 0
-	if !reuseDirect {
-		kbps := s.capKbps()
-		s.mu.Lock()
-		force, small := s.forceTranscode || !p.directPlay(), s.smallTranscode
-		s.mu.Unlock()
-		burn := s.burnedSubtitle(subtitle)
-		ask := func() (*jellyfin.PlaybackInfo, error) {
-			info, err := s.playbackInfo(ctx, kbps, offset, audio, burn, force, small)
-			if err == nil && burn != "-1" && info.MediaSources[0].TranscodingURL == "" {
-				err = fmt.Errorf("Jellyfin did not offer a subtitle transcode; check this user's transcoding permissions")
-			}
-			return info, err
+	settings := s.streamSettings()
+	s.mu.Lock()
+	force, small := s.forceTranscode || !settings.direct, s.smallTranscode
+	s.mu.Unlock()
+	burn := s.burnedSubtitle(subtitle)
+	ask := func() (*jellyfin.PlaybackInfo, error) {
+		info, err := s.playbackInfo(ctx, settings.kbps, offset, audio, burn, force, small)
+		if err == nil && burn != "-1" && info.MediaSources[0].TranscodingURL == "" {
+			err = fmt.Errorf("Jellyfin did not offer a subtitle transcode; check this user's transcoding permissions")
 		}
-		info, err := ask()
-		if err != nil && ctx.Err() == nil && serverRefused(err) && s.loseSubtitle(burn) {
-			// the server answered, and not with a stream: once more without
-			// the text subtitle it was to burn in
-			s.logf("no stream with subtitle %s burned in (%v); asking for it without", burn, err)
-			burn = "-1"
-			if info, err = ask(); err != nil {
-				s.failSubtitleTrial()
-			}
-		}
-		if err != nil {
-			return err
-		}
-		src := info.MediaSources[0]
-		s.surroundSource = mediaSourceSurround(src, s.item, audio)
-		s.mu.Lock() // Direct reads it from the UI thread
-		s.direct = (src.SupportsDirectPlay || src.SupportsDirectStream) && src.TranscodingURL == ""
-		s.videoCopy = src.VideoCopy
-		s.sourceInfo = playbackSource{}
-		for _, st := range s.item.SourceStreams {
-			if st.Type == "Video" {
-				s.sourceInfo.Video = videoDescription(st.Codec, st.Width, st.Height)
-			}
-			if st.Type == "Audio" && ((audio != "" && strconv.Itoa(st.Index) == audio) || (audio == "" && st.IsDefault)) {
-				s.sourceInfo.Audio = audioDescription(st.Codec, st.Channels)
-			}
-		}
-		s.videoDecision, s.audioDecision = streamDecisions(src.TranscodingURL)
-		s.conversionReason = jellyfinConversionReason(src.TranscodingURL)
-		if s.direct {
-			s.conversionReason = ""
-		} else if burn != "-1" {
-			s.conversionReason = "Subtitle burn-in"
-		} else if force && !p.directPlay() {
-			s.conversionReason = "Direct play off"
-		} else if force {
-			s.conversionReason = "Decoder compatibility"
-		} else if src.VideoCopy && (s.conversionReason == "" || s.conversionReason == "Server policy") {
-			s.conversionReason = "Audio compatibility"
-		}
-		s.mu.Unlock()
-		s.fullTimeline = !s.direct && hasFullTimelineHLS(src.TranscodingProtocol, src.TranscodingURL)
-		if s.direct {
-			s.url = p.Client.DirectStreamURL(s.item.ID, src, info.PlaySessionID)
-		} else {
-			if src.TranscodingURL == "" {
-				return fmt.Errorf("Jellyfin offered no transcode URL")
-			}
-			s.url = p.Client.StreamURL(src.TranscodingURL)
-		}
-		// the report names the selected subtitle, drawn or burned in
-		s.state = jellyfin.PlayState{ItemID: s.item.ID, MediaSourceID: src.ID, PlaySessionID: info.PlaySessionID, Position: float64(offset), AudioStream: audio, SubtitleStream: subtitle, PlayMethod: "Transcode", Paused: paused}
-		s.burned = burn
-		if s.direct {
-			s.state.PlayMethod = "DirectStream"
+		return info, err
+	}
+	info, err := ask()
+	if err != nil && ctx.Err() == nil && serverRefused(err) && s.loseSubtitle(burn) {
+		// the server answered, and not with a stream: once more without
+		// the text subtitle it was to burn in
+		s.logf("no stream with subtitle %s burned in (%v); asking for it without", burn, err)
+		burn = "-1"
+		if info, err = ask(); err != nil {
+			s.failSubtitleTrial()
 		}
 	}
+	if err != nil {
+		return err
+	}
+	src := info.MediaSources[0]
+	s.surroundSource = mediaSourceSurround(src, s.item, audio)
+	s.mu.Lock() // Direct reads it from the UI thread
+	s.direct = (src.SupportsDirectPlay || src.SupportsDirectStream) && src.TranscodingURL == ""
+	s.videoCopy = src.VideoCopy
+	s.sourceInfo = playbackSource{}
+	for _, st := range s.item.SourceStreams {
+		if st.Type == "Video" {
+			s.sourceInfo.Video = videoDescription(st.Codec, st.Width, st.Height)
+		}
+		if st.Type == "Audio" && ((audio != "" && strconv.Itoa(st.Index) == audio) || (audio == "" && st.IsDefault)) {
+			s.sourceInfo.Audio = audioDescription(st.Codec, st.Channels)
+		}
+	}
+	s.videoDecision, s.audioDecision = streamDecisions(src.TranscodingURL)
+	s.conversionReason = jellyfinConversionReason(src.TranscodingURL)
+	if s.direct {
+		s.conversionReason = ""
+	} else if burn != "-1" {
+		s.conversionReason = "Subtitle burn-in"
+	} else if force && !settings.direct {
+		s.conversionReason = "Direct play off"
+	} else if force {
+		s.conversionReason = "Decoder compatibility"
+	} else if src.VideoCopy && (s.conversionReason == "" || s.conversionReason == "Server policy") {
+		s.conversionReason = "Audio compatibility"
+	}
+	s.mu.Unlock()
+	s.fullTimeline = !s.direct && hasFullTimelineHLS(src.TranscodingProtocol, src.TranscodingURL)
+	if s.direct {
+		s.url = s.client().DirectStreamURL(s.item.ID, src, info.PlaySessionID)
+	} else {
+		if src.TranscodingURL == "" {
+			return fmt.Errorf("Jellyfin offered no transcode URL")
+		}
+		s.url = s.client().StreamURL(src.TranscodingURL)
+	}
+	// the report names the selected subtitle, drawn or burned in
+	s.state = jellyfin.PlayState{ItemID: s.item.ID, MediaSourceID: src.ID, PlaySessionID: info.PlaySessionID, Position: float64(offset), AudioStream: audio, SubtitleStream: subtitle, PlayMethod: "Transcode", Paused: paused}
+	s.burned = burn
+	if s.direct {
+		s.state.PlayMethod = "DirectStream"
+	}
+	return nil
+}
+
+func (s *Session) gatewayForStream(ctx context.Context) (*jellyfin.Gateway, error) {
+	if s.gateway != nil {
+		return s.gateway, nil
+	}
+	return s.client().NewGateway(ctx, s.p.Binary)
+}
+
+func (s *Session) launch(offset int, ctx context.Context) error {
+	p := s.p
+	s.mu.Lock()
+	paused := s.state.Paused
+	s.mu.Unlock()
+	audio := s.state.AudioStream
+	base, inFile := offset, 0
 	if s.direct || s.fullTimeline {
 		base, inFile = 0, offset
 	}
@@ -534,11 +675,7 @@ func (s *Session) startContext(offset int, reuseDirect bool, ctx context.Context
 			args = append(args, "--geometry", geometry)
 		}
 	}
-	if s.gateway != nil {
-		s.gateway.Close()
-		s.gateway = nil
-	}
-	gateway, err := p.Client.NewGateway(ctx, p.Binary)
+	gateway, err := s.gatewayForStream(ctx)
 	if err != nil {
 		return err
 	}
@@ -565,7 +702,7 @@ func (s *Session) startContext(offset int, reuseDirect bool, ctx context.Context
 		run = exec.Command
 	}
 	cmd := run(p.Binary, args...)
-	output := &safelog.Writer{Out: s.lf, Secrets: []string{p.Client.Store.Credentials().Token}}
+	output := &safelog.Writer{Out: s.lf, Secrets: []string{s.client().Store.Credentials().Token}}
 	cmd.Stdout, cmd.Stderr = output, output
 	// Credentials stay in the gateway. Clear any inherited legacy header
 	// variable so the worker cannot accidentally forward an old token.
@@ -788,18 +925,20 @@ func (s *Session) updateLocked(report bool) {
 }
 
 func (s *Session) reportStart(ps jellyfin.PlayState) {
+	client := s.client()
 	if s.async {
-		s.p.reportAsync(func() { _ = s.p.Client.ReportStart(context.Background(), ps) }, false)
+		s.p.reportAsync(func() { _ = client.ReportStart(context.Background(), ps) }, false)
 	} else {
-		_ = s.p.Client.ReportStart(context.Background(), ps)
+		_ = client.ReportStart(context.Background(), ps)
 	}
 }
 
 func (s *Session) reportProgress(ps jellyfin.PlayState) {
+	client := s.client()
 	if s.async {
-		s.p.reportAsync(func() { _ = s.p.Client.ReportProgress(context.Background(), ps) }, true)
+		s.p.reportAsync(func() { _ = client.ReportProgress(context.Background(), ps) }, true)
 	} else {
-		_ = s.p.Client.ReportProgress(context.Background(), ps)
+		_ = client.ReportProgress(context.Background(), ps)
 	}
 }
 
@@ -1285,6 +1424,7 @@ func (s *Session) finishLocked(err error) {
 	}
 	s.closing = true
 	ps := s.state
+	abandoned := s.preparedClient != nil && !s.started && ps.Position == 0
 	s.mu.Unlock()
 	if s.async {
 		s.uiMu.Lock()
@@ -1297,15 +1437,20 @@ func (s *Session) finishLocked(err error) {
 		// Queue the terminal report before releasing Done so a subsequent
 		// session's start report cannot overtake it.
 		if ps.PlaySessionID != "" {
+			client := s.client()
 			s.p.reportAsync(func() {
-				_ = s.p.Client.ReportStopped(context.Background(), ps)
+				if abandoned {
+					_ = client.AbandonPlayback(context.Background(), ps)
+				} else {
+					_ = client.ReportStopped(context.Background(), ps)
+				}
 				close(s.reported)
 			}, false)
 		} else {
 			close(s.reported)
 		}
 	} else {
-		_ = s.p.Client.ReportStopped(context.Background(), ps)
+		_ = s.client().ReportStopped(context.Background(), ps)
 		close(s.reported)
 	}
 	if s.gateway != nil {

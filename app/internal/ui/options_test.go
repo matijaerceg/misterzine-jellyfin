@@ -65,7 +65,7 @@ func TestOptionsGroups(t *testing.T) {
 	under := groupNames(t, items, groups...)
 	for label, want := range map[string]string{
 		"Only show 4:3 media": "Playback", "Autoplay next episode": "Playback", "Skip intro and credits buttons": "Playback",
-		"Video bitrate": "Playback", "Direct play": "Playback",
+		"Video bitrate": "Playback", "Direct play": "Playback", "Local Intros": "Playback",
 		"Video calibration (preview only)": "Picture", "Video crop": "Picture", "HDMI sound": "Picture",
 		"Theme music":        "Sound",
 		"Show beta features": "Extras",

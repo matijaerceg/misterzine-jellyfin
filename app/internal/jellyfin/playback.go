@@ -202,3 +202,11 @@ func (c *Client) ReportProgress(ctx context.Context, s PlayState) error {
 func (c *Client) ReportStopped(ctx context.Context, s PlayState) error {
 	return c.post(ctx, "/Sessions/Playing/Stopped", nil, s.body(false), nil)
 }
+
+// AbandonPlayback ends an unused transcode without updating the item's
+// watched state or resume position.
+func (c *Client) AbandonPlayback(ctx context.Context, s PlayState) error {
+	body := s.body(false)
+	body["Failed"] = true
+	return c.post(ctx, "/Sessions/Playing/Stopped", nil, body, nil)
+}

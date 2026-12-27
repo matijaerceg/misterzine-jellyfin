@@ -21,8 +21,8 @@ import (
 // it closed (a slim peek of the bar and the times shows the jump) and move
 // along its buttons with it open. It hides itself after a few seconds
 // unless paused. Audio and Subtitles
-// open a list in the overlay; a skip button appears over an intro or
-// credits marker; at the end a countdown runs on to the next episode.
+// open a list in the overlay. A skip button appears over local intros and
+// marked intro or credits segments. A countdown leads into the next episode.
 // With nothing else up, a text subtitle track shows along the bottom
 // (subtitles.go).
 type Playing struct {
@@ -86,16 +86,18 @@ type Playing struct {
 	chapters       chapterState
 	completedSeeks func() uint64
 	// the worker's last status, as read: More > Playback info shows it
-	statusVals map[string]string
-	scrub      bool      // the cursor is on the timeline
-	scrubTo    float64   // where it points
-	held       int       // -1/+1 while left or right is held in scrub mode
-	settle     bool      // a run just ended: take the dot's place from the core
-	pausedAt   time.Time // when Pause was last pressed
-	runVx      int       // the run speed last sent to the core
-	heldAt     time.Time // since when
-	skip       *jellyfin.Marker
-	skipOff    bool // the skip button was dismissed for this marker
+	statusVals   map[string]string
+	scrub        bool      // the cursor is on the timeline
+	scrubTo      float64   // where it points
+	held         int       // -1/+1 while left or right is held in scrub mode
+	settle       bool      // a run just ended: take the dot's place from the core
+	pausedAt     time.Time // when Pause was last pressed
+	runVx        int       // the run speed last sent to the core
+	heldAt       time.Time // since when
+	skip         *jellyfin.Marker
+	skipOff      bool // the skip button was dismissed for this marker or clip
+	localIntro   localIntroAction
+	onFirstFrame func()
 	// epHold is the shoulder button held for the next (+1) or previous
 	// (-1) episode, since epHoldAt; 0 for none (episodeHold)
 	epHold int
@@ -320,7 +322,7 @@ const (
 	OsdFlash    = 2 * time.Second         // how long a closed-overlay seek shows the bar
 	OsdLinger   = 3500 * time.Millisecond // how long the start strip stays over the picture
 	OsdBtnGap   = 30
-	SkipHold    = 20 * time.Second // the skip button stays this long once playback is in the marker
+	SkipHold    = 20 * time.Second // the skip button stays this long over a marker or local intro
 	// EpisodeHold is how long L or R is held to go to the previous or
 	// next episode: long enough that a brushed shoulder button does not
 	// lose the place, short enough to feel direct. A pill shows the hold
@@ -332,7 +334,11 @@ var osdButtons = []string{"-10", "Pause", "+10", "Prev", "Next", "Audio", "Subs"
 
 // NewPlaying makes the controller for an item; send writes to the launcher's FIFO.
 func NewPlaying(app *App, it *jellyfin.Item, queue []*jellyfin.Item, idx int, send func(string)) *Playing {
-	p := &Playing{app: app, item: it, queue: queue, idx: idx, send: send, focus: 1}
+	return newPlaying(app, it, queue, idx, send, localIntroNone)
+}
+
+func newPlaying(app *App, it *jellyfin.Item, queue []*jellyfin.Item, idx int, send func(string), localIntro localIntroAction) *Playing {
+	p := &Playing{app: app, item: it, queue: queue, idx: idx, send: send, focus: 1, localIntro: localIntro}
 	p.dur = float64(it.Duration)
 	w, h, _ := playbackCanvasSize(app)
 	p.canvas = gfx.NewCanvas(w, h)
@@ -343,7 +349,7 @@ func NewPlaying(app *App, it *jellyfin.Item, queue []*jellyfin.Item, idx int, se
 		l.SetDotLine(app.vcr()) // the VCR playhead is a line
 	}
 	// a listing's item may lack the markers, the part or its previews
-	if (!it.ChaptersLoaded || len(it.Markers) == 0 || it.SourceID == "" || it.Trickplay == nil) && app.Client != nil {
+	if localIntro == localIntroNone && (!it.ChaptersLoaded || len(it.Markers) == 0 || it.SourceID == "" || it.Trickplay == nil) && app.Client != nil {
 		p.metadata = make(chan *jellyfin.Item, 1)
 		client, id := app.Client, it.ID
 		go func() {
@@ -581,15 +587,39 @@ func (p *Playing) marker() *jellyfin.Marker {
 	return nil
 }
 
-// skipShown reports whether the skip button is up: over a marker for
-// SkipHold from when the playback got into it (its start, or wherever a
-// resume or a seek landed in it), until OK or Back, with nothing else on
-// screen.
-// OK and Back act on it only then. Options can turn it off; the markers
-// still show on the timeline.
+// Start the button's hold on the first picture of a local intro or when
+// playback enters a marker, including after a resume or seek.
+func (p *Playing) updateSkip(now time.Time) {
+	if p.localIntro != localIntroNone {
+		if p.starting || !p.skipAt.IsZero() {
+			return
+		}
+	} else {
+		m := p.marker()
+		if m == p.skip {
+			return
+		}
+		p.skip = m
+	}
+	p.skipOff = false
+	p.skipAt = now
+	p.dirty = true
+}
+
 func (p *Playing) skipShown(now time.Time) bool {
-	return p.skip != nil && !p.skipOff && now.Sub(p.skipAt) < SkipHold && !p.visible && !p.peeking(now) &&
-		!p.app.Cfg.NoSkipButtons
+	return (p.skip != nil || p.localIntro == localIntroPlaying) && !p.skipAt.IsZero() &&
+		!p.ending && !p.skipOff && now.Sub(p.skipAt) < SkipHold &&
+		!p.visible && !p.peeking(now) && !p.app.Cfg.NoSkipButtons
+}
+
+func (p *Playing) dismissSkip(now time.Time) bool {
+	if !p.skipShown(now) {
+		return false
+	}
+	p.skipOff = true
+	p.closedAt = now
+	p.dirty = true
+	return true
 }
 
 // finished reports whether the playback got into its last 30 seconds
@@ -752,6 +782,27 @@ func (p *Playing) togglePause(now time.Time) {
 }
 
 func (p *Playing) Key(ev input.Event, now time.Time) bool {
+	if p.localIntro != localIntroNone {
+		if ev.Release || ev.Repeat {
+			return false
+		}
+		if pauseKey(ev) {
+			if !p.starting {
+				p.togglePause(now)
+			}
+			return false
+		}
+		// OK can also bypass a clip while its stream is still loading.
+		if ev.Key == input.Enter && (p.skipShown(now) || p.starting && !p.app.Cfg.NoSkipButtons) {
+			p.localIntro = localIntroSkip
+			return true
+		}
+		if ev.Key == input.Back && !p.dismissSkip(now) && now.Sub(p.closedAt) >= BackGrace {
+			p.localIntro = localIntroCancel
+			return true
+		}
+		return false
+	}
 	if handled, stop := p.chapterInput(ev, now); handled {
 		return stop
 	}
@@ -957,8 +1008,8 @@ func (p *Playing) Key(ev input.Event, now time.Time) bool {
 			return false
 		}
 		if p.skipShown(now) {
-			p.seekTo_(p.skip.End) // the skip button
 			p.skipOff = true
+			p.seekTo_(p.skip.End)
 			return false
 		}
 		if !p.visible {
@@ -1034,10 +1085,7 @@ func (p *Playing) Key(ev input.Event, now time.Time) bool {
 			p.dirty = true
 			return false
 		}
-		if p.skipShown(now) {
-			p.skipOff = true // dismiss the skip button
-			p.closedAt = now
-			p.dirty = true
+		if p.dismissSkip(now) {
 			return false
 		}
 		if p.visible {
@@ -1091,7 +1139,7 @@ func (p *Playing) Tick(now time.Time, osd OSD, field bool) {
 		default:
 		}
 	}
-	if !p.pvTried {
+	if p.localIntro == localIntroNone && !p.pvTried {
 		p.pvTried = true
 		start := p.pos
 		if start == 0 {
@@ -1150,12 +1198,7 @@ func (p *Playing) Tick(now time.Time, osd OSD, field bool) {
 		}
 	}
 	p.previewTick(now)
-	if m := p.marker(); m != p.skip {
-		p.skip = m
-		p.skipOff = false
-		p.skipAt = now
-		p.dirty = true
-	}
+	p.updateSkip(now)
 	if p.visible && !p.paused && p.list == nil && now.Sub(p.shownAt) > OsdHide {
 		p.visible = false
 		p.scrub, p.held = false, 0
@@ -1471,10 +1514,17 @@ func (p *Playing) episodeFill(now time.Time) int {
 
 // skipKey describes the skip button.
 func (p *Playing) skipKey() string {
-	if p.skip != nil && strings.Contains(p.skip.Type, "credit") {
-		return "skip|Skip credits"
+	return "skip|" + p.skipLabel()
+}
+
+func (p *Playing) skipLabel() string {
+	if p.localIntro != localIntroNone {
+		return "Skip"
 	}
-	return "skip|Skip intro"
+	if p.skip != nil && strings.Contains(p.skip.Type, "credit") {
+		return "Skip credits"
+	}
+	return "Skip intro"
 }
 
 // peeking reports whether a closed-overlay seek is still showing its bar.
@@ -1671,10 +1721,7 @@ func (p *Playing) composeSkip() {
 		p.alpha[i] = OsdAlpha
 	}
 	p.alphaDone = false
-	label := "Skip intro"
-	if p.skip != nil && strings.Contains(p.skip.Type, "credit") {
-		label = "Skip credits"
-	}
+	label := p.skipLabel()
 	if p.app.vcr() {
 		p.composeSkipVCR(c, label)
 		return

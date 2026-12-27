@@ -447,10 +447,11 @@ func (a *App) playSettled(it *jellyfin.Item, offset int, queue []*jellyfin.Item,
 	}
 	client := a.Client
 	active := a.sessionQueue()
+	shouldPlayLocalIntros := a.Cfg.PlayLocalIntros && offset == 0 && !mode.playlist && !mode.shuffled
 	replace := func() {
 		pending := &watchQueue{client: client}
 		pending.reset(queue, idx, mode)
-		a.playWatchQueue(pending, idx, offset, after, why, mode.shuffled)
+		a.playWatchQueue(pending, idx, offset, after, why, mode.shuffled, shouldPlayLocalIntros)
 	}
 	if !a.queueEnabled() || !active.deliberate() {
 		replace()
@@ -460,7 +461,7 @@ func (a *App) playSettled(it *jellyfin.Item, offset int, queue []*jellyfin.Item,
 	match := active.firstMatch(it)
 	keep := func() {
 		pending := active.playFirst(it, match, offset > 0 && why == "")
-		a.playWatchQueue(pending, pending.index, offset, after, why, false)
+		a.playWatchQueue(pending, pending.index, offset, after, why, false, shouldPlayLocalIntros)
 	}
 	if !fullLineup && match == active.index {
 		keep()
@@ -489,7 +490,7 @@ func (a *App) playSessionQueue(idx int) {
 	if idx < 0 || idx >= len(q.items) {
 		return
 	}
-	a.playWatchQueue(q, idx, q.startOffset(idx), nil, "", q.origin.shuffled)
+	a.playWatchQueue(q, idx, q.startOffset(idx), nil, "", q.origin.shuffled, false)
 }
 
 func (a *App) restoreQueueVersion(it *jellyfin.Item, stop *queueStop) string {
@@ -500,47 +501,73 @@ func (a *App) restoreQueueVersion(it *jellyfin.Item, stop *queueStop) string {
 	return "queue resume"
 }
 
-func (a *App) playWatchQueue(q *watchQueue, idx, offset int, after func(last *jellyfin.Item, finished bool), why string, autoVersion bool) {
+func (a *App) playWatchQueue(q *watchQueue, idx, offset int, after func(last *jellyfin.Item, finished bool), why string, autoVersion, shouldPlayLocalIntros bool) {
 	it := q.items[idx]
 	client := a.Client
+	current := func() bool {
+		return a.Client == client && idx < len(q.items) && q.items[idx] == it
+	}
 	continuePlay := func(why string) {
-		if a.Client == client && idx < len(q.items) && q.items[idx] == it {
-			a.playWatchQueue(q, idx, offset, after, why, autoVersion)
+		if current() {
+			a.playWatchQueue(q, idx, offset, after, why, autoVersion, shouldPlayLocalIntros)
 		}
 	}
-	last, finished, held := it, false, false
-	if after != nil {
-		// deferred first, so it runs last: after the theme and Home
-		defer func() {
-			if !held {
-				after(last, finished)
-			}
-		}()
-	}
 	if a.Player == nil {
+		if after != nil {
+			after(it, false)
+		}
 		return
 	}
 	if !a.requirePlaybackAccess(func() { continuePlay(why) }) {
-		held = true
 		return
 	}
-	// Recheck before playback setup. Player.Start and StartAsync also check so
-	// direct worker calls cannot bypass the beta gate.
-	if a.Player.Access != nil {
-		if err := a.Player.Access(); err != nil {
-			a.Notice, a.NoticeAt = err.Error(), time.Now()
-			a.dirty = true
-			return
+	allowed := func() bool {
+		if a.Player.Access == nil {
+			return true
 		}
+		err := a.Player.Access()
+		if err == nil {
+			return true
+		}
+		a.Notice, a.NoticeAt = err.Error(), time.Now()
+		a.dirty = true
+		if after != nil {
+			after(it, false)
+		}
+		return false
+	}
+	if !allowed() {
+		return
 	}
 	if why == "" {
 		why = a.restoreQueueVersion(it, q.stopAt(idx))
 	}
 	if why == "" {
 		// a pick plays it, then calls after; Back plays nothing
+		var held bool
 		if why, held = a.firstVersion(it, offset, autoVersion, continuePlay); held {
 			return
 		}
+	}
+	if shouldPlayLocalIntros && client != nil && it.ID != "" && it.Playable() &&
+		os.Getenv("PLEXCRT_NOPLAY") == "" {
+		a.requestLocalIntros(it.ID, func(localIntros []*jellyfin.Item) {
+			// Access may have changed during the lookup.
+			if current() && allowed() {
+				a.runWatchQueue(q, idx, offset, after, why, localIntros)
+			}
+		})
+		return
+	}
+	a.runWatchQueue(q, idx, offset, after, why, nil)
+}
+
+func (a *App) runWatchQueue(q *watchQueue, idx, offset int, after func(last *jellyfin.Item, finished bool), why string, localIntros []*jellyfin.Item) {
+	it := q.items[idx]
+	last, finished := it, false
+	if after != nil {
+		// Deferred first, so it runs last, after the theme and Home.
+		defer func() { after(last, finished) }()
 	}
 	if os.Getenv("PLEXCRT_NOPLAY") != "" {
 		// scripted walks: show the starting state for a moment, play nothing
@@ -578,9 +605,7 @@ func (a *App) playWatchQueue(q *watchQueue, idx, offset int, after func(last *je
 			a.osd = r.Overlay()
 		}
 	}
-	a.startingVersion(it, why)
-	a.flushSettings() // a track or version just chosen, say: on the card before the play
-	a.theme.Stop()    // Finish the theme before handing audio to playback.
+	a.theme.Stop() // Finish the theme before handing audio to playback.
 	defer a.syncTheme()
 	a.menuAudioHeld = true
 	a.stopMenuAudio()
@@ -592,20 +617,28 @@ func (a *App) playWatchQueue(q *watchQueue, idx, offset int, after func(last *je
 	}()
 	a.Player.Reap()
 	a.crop = a.Cfg.Crop.valid()
+	var title *preparedTitle
+	if !a.playLocalIntros(localIntros, func() {
+		if title == nil {
+			title = a.Player.prepareTitle(it, a.versionRule(it))
+		}
+	}) {
+		if title != nil {
+			title.discard()
+		}
+		a.Starting = time.Time{}
+		a.dirty = true
+		return
+	}
+	a.startingVersion(it, why)
+	a.flushSettings() // a track or version just chosen, say: on the card before the play
 	active := a.sessionQueue()
 	for {
 		last, finished = it, false
 		a.Log.Printf("play %s (%s) at %d", it.Title, it.ID, offset)
-		a.Starting = time.Now()
-		a.blank()
-		if backdrop, ok := a.osd.(interface{ SetOpaque(bool) }); ok {
-			backdrop.SetOpaque(true)
-		}
-		sess, err := a.Player.StartAsyncSettling(it, offset, a.versionRule(it))
+		sess, err := a.startVideo(it, offset, a.versionRule(it), title)
+		title = nil
 		if err != nil {
-			if backdrop, ok := a.osd.(interface{ SetOpaque(bool) }); ok {
-				backdrop.SetOpaque(false)
-			}
 			a.Log.Printf("play: %v", err)
 			a.Notice, a.NoticeAt = err.Error(), time.Now()
 			break
@@ -628,7 +661,6 @@ func (a *App) playWatchQueue(q *watchQueue, idx, offset int, after func(last *je
 		ctl.pos = float64(from)
 		ctl.starting, ctl.waitSpec = a.osd != nil, os.Getenv("PLEXCRT_WAIT_DOT")
 		next, cleanExit := a.playLoop(sess, ctl)
-		a.playReports = sess.ReportsDone()
 		status := readPlayerStatus(a.Player.Status)
 		if msg := status["error"]; msg != "" {
 			a.Notice = jellyfin.Fold(strings.TrimSpace(msg))
@@ -726,6 +758,23 @@ func (a *App) blank() {
 	a.Out.End()
 }
 
+func (a *App) startVideo(it *jellyfin.Item, offset int, rule *versionRule, title *preparedTitle) (*Session, error) {
+	a.Starting = time.Now()
+	a.blank()
+	backdrop, opaque := a.osd.(interface{ SetOpaque(bool) })
+	if opaque {
+		backdrop.SetOpaque(true)
+	}
+	sess, err := a.Player.startAsync(it, offset, rule, title)
+	if err != nil && title != nil {
+		title.discard()
+	}
+	if err != nil && opaque {
+		backdrop.SetOpaque(false)
+	}
+	return sess, err
+}
+
 // updateOverlay lets presenters that support batching publish a group of
 // related sprite and panel changes in one framebuffer flip.
 func updateOverlay(osd OSD, fn func()) {
@@ -787,9 +836,14 @@ func (a *App) playLoop(sess *Session, ctl *Playing) (int, bool) {
 	for {
 		select {
 		case err := <-sess.Done:
+			a.playReports = sess.ReportsDone()
 			if err != nil {
 				a.Log.Printf("play: %v", err)
-				a.Notice, a.NoticeAt = jellyfin.Fold(err.Error()), time.Now()
+				if ctl.localIntro == localIntroNone {
+					a.Notice, a.NoticeAt = jellyfin.Fold(err.Error()), time.Now()
+				} else if workerExitCode(err) == workerExitCore || a.SessionEnded(err) {
+					ctl.localIntro = localIntroCancel
+				}
 			}
 			if a.osd != nil {
 				// the menus use neither the overlay nor its dot and bar, and
@@ -809,6 +863,9 @@ func (a *App) playLoop(sess *Session, ctl *Playing) (int, bool) {
 			if !ok {
 				events = nil
 				stopped = true
+				if ctl.localIntro != localIntroNone {
+					ctl.localIntro = localIntroCancel
+				}
 				ctl.closePainter(a.osd)
 				sess.StopUI()
 				continue
@@ -819,7 +876,7 @@ func (a *App) playLoop(sess *Session, ctl *Playing) (int, bool) {
 			if a.wake(ev, time.Now()) {
 				continue
 			}
-			if !up {
+			if !up && ctl.localIntro == localIntroNone {
 				if ev.Key == input.Back && !ev.Release && !ev.Repeat {
 					if a.osd != nil {
 						updateOverlay(a.osd, func() { ctl.end() }) // the dot goes with the press
@@ -871,8 +928,16 @@ func (a *App) playLoop(sess *Session, ctl *Playing) (int, bool) {
 					if frames != nil {
 						lastFrame, _ = frames.Published()
 					}
-					if a.osd != nil {
-						ctl.framed(time.Now())
+					now := time.Now()
+					ctl.framed(now)
+					if ctl.localIntro != localIntroNone {
+						ctl.peekAt = time.Time{}
+						if a.osd != nil {
+							updateOverlay(a.osd, func() { ctl.Tick(now, a.osd, true) })
+						}
+						if ctl.onFirstFrame != nil {
+							ctl.onFirstFrame()
+						}
 					}
 					continue
 				}

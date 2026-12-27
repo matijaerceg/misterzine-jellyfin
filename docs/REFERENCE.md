@@ -299,6 +299,12 @@ Options lists, in groups:
   missing from the filtered view or shown in it wrongly.
 - **Autoplay next episode**: the countdown into the next episode.
 - **Skip intro and credits buttons**.
+- **Local Intros** is off by default. Turn it on to play the clips Jellyfin
+  selects when you start a movie or episode from the beginning. Resuming,
+  playing a playlist or shuffle, and advancing through a queue bypass the
+  clips. With **Skip intro and credits buttons** on, **Skip** appears for
+  up to 20 seconds at the start of each clip. OK skips the remaining clips
+  and starts the title. Back dismisses the button.
 - **Playback UI theme**: the look of the playback controls. **Standard**;
   **Icons**, Standard with the buttons drawn as small icons instead of
   words (back and forward 10 seconds as double arrows over a 10, pause bars

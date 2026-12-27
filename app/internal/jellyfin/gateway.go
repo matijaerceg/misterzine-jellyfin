@@ -30,6 +30,9 @@ type Gateway struct {
 	client         *http.Client
 	closeIdle      func()
 	mu             sync.Mutex
+	buffered       map[string]*bufferedResponse
+	bufferTimer    *time.Timer
+	bufferDone     bool
 	onFailure      func(GatewayFailure)
 	delivered      bool // a media request (not a playlist) has been answered
 	// trailing counts the media requests that failed since the last one the
@@ -91,6 +94,12 @@ func (g *Gateway) OnFailure(fn func(GatewayFailure)) {
 // worker itself gave up (it exited, or the gateway closed) is not a failure.
 func (g *Gateway) fail(w http.ResponseWriter, r *http.Request, playlist bool, status int, reason, public string) {
 	http.Error(w, public, 502)
+	g.recordFailure(w, r, playlist, status, reason)
+}
+
+// A stream can also fail after its headers have been sent. At that point
+// only the playback session can be notified, since the status is final.
+func (g *Gateway) recordFailure(w http.ResponseWriter, r *http.Request, playlist bool, status int, reason string) {
 	if r.Context().Err() != nil {
 		return
 	}
@@ -168,6 +177,7 @@ func (c *Client) NewGateway(ctx context.Context, tlsWorker ...string) (*Gateway,
 
 func (g *Gateway) Close() {
 	g.server.Close()
+	g.clearBuffers()
 	if g.closeIdle != nil {
 		g.closeIdle()
 	}
@@ -241,18 +251,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.RawPath = strings.TrimPrefix(r.URL.RawPath, g.prefix)
 	u.RawQuery = r.URL.RawQuery
 	stripKeys(&u)
-	request, err := http.NewRequestWithContext(r.Context(), r.Method, u.String(), nil)
+	request, err := g.request(r.Context(), r.Method, u.String())
 	if err != nil {
 		http.Error(w, "invalid playback request", 400)
 		return
 	}
-	request.Header.Set("Authorization", g.c.AuthHeader())
 	for _, name := range []string{"Range", "If-Range"} {
 		if v := r.Header.Get(name); v != "" {
 			request.Header.Set(name, v)
 		}
 	}
-	resp, err := g.client.Do(request)
+	resp, err := g.open(request)
 	if err != nil {
 		g.fail(w, r, playlistPath(u.Path), 0, connectionReason(err), "secure playback connection failed")
 		return
@@ -265,7 +274,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := bufio.NewReader(resp.Body)
 	peek, _ := reader.Peek(7)
-	playlist := string(peek) == "#EXTM3U" || strings.HasSuffix(strings.ToLower(resp.Request.URL.Path), ".m3u8") || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "mpegurl")
+	playlist := isPlaylist(resp, peek)
 	if playlist && r.Method != "HEAD" {
 		data, err := io.ReadAll(io.LimitReader(reader, (4<<20)+1))
 		if err != nil || len(data) > 4<<20 {
@@ -293,6 +302,37 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.trailing = 0
 	g.mu.Unlock()
 	if r.Method != "HEAD" {
-		io.Copy(w, reader)
+		n, err := io.Copy(w, reader)
+		body, ok := resp.Body.(*claimedBody)
+		if !ok || body.readErr == nil || r.Context().Err() != nil {
+			return
+		}
+		if resp.ContentLength < 0 {
+			if err != nil {
+				g.recordFailure(w, r, false, 0, connectionReason(err))
+				// Prevent net/http from writing the final chunk of a truncated stream.
+				panic(http.ErrAbortHandler)
+			}
+			return
+		}
+		if n < resp.ContentLength && !g.resumePrebuffer(w, request, resp, n) {
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			g.recordFailure(w, r, false, 0, connectionReason(err))
+		}
 	}
+}
+
+func (g *Gateway) request(ctx context.Context, method, raw string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, raw, nil)
+	if err == nil {
+		req.Header.Set("Authorization", g.c.AuthHeader())
+	}
+	return req, err
+}
+
+func isPlaylist(resp *http.Response, peek []byte) bool {
+	return string(peek) == "#EXTM3U" || playlistPath(resp.Request.URL.Path) ||
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "mpegurl")
 }
