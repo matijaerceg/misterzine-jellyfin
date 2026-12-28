@@ -18,6 +18,47 @@ import (
 	"plexcrt/internal/jellyfin"
 )
 
+func TestQueuedReportsStayWithOriginalClient(t *testing.T) {
+	received := make(chan string, 3)
+	client := func(name string) *jellyfin.Client {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			received <- name + r.URL.Path
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(server.Close)
+		c := queueTestClient(server.URL, name)
+		c.SetHTTPClient(server.Client())
+		return c
+	}
+	original, replacement := client("original"), client("replacement")
+	p := &Player{Client: original}
+	s := p.newAsyncSession(filmCopy(), nil)
+	defer s.cancel()
+	defer close(p.reports)
+	s.preparedClient = original
+	s.state = jellyfin.PlayState{ItemID: "title", PlaySessionID: "session", Position: 40}
+	s.started = true
+	// Hold the reporter until the user has switched servers.
+	release := make(chan struct{})
+	p.reportAsync(func() { <-release }, false)
+	s.reportStart(s.state)
+	s.reportProgress(s.state)
+	s.stopRequested = true // stop before the replacement transcode opens
+	s.restartTranscodeLocked(time.Second, "restart at %.3f s")
+	p.Client = replacement
+	close(release)
+	for _, path := range []string{"/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"} {
+		select {
+		case got := <-received:
+			if got != "original"+path {
+				t.Errorf("report reached %s, want original%s", got, path)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing report %s", path)
+		}
+	}
+}
+
 func TestPlayerLaunchesAndReports(t *testing.T) {
 	for _, direct := range []bool{true, false} {
 		t.Run(map[bool]string{true: "direct", false: "transcode"}[direct], func(t *testing.T) {

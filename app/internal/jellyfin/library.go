@@ -194,6 +194,27 @@ func (c *Client) Item(ctx context.Context, id string) (*Item, error) {
 	return it, nil
 }
 
+// LocalIntros returns the server-selected video clips to play before an item, in
+// the server's order. These are independent items, each with its own stream.
+func (c *Client) LocalIntros(ctx context.Context, id string) ([]*Item, error) {
+	var result listing
+	if err := c.getJSON(ctx, c.http, "/Items/"+url.PathEscape(id)+"/Intros", c.userQuery(), &result); err != nil {
+		return nil, err
+	}
+	var localIntros []*Item
+	for i := range result.Items {
+		x := &result.Items[i]
+		if x.ID == "" || x.ID == id || x.IsFolder {
+			continue
+		}
+		intro := x.item()
+		if strings.EqualFold(x.MediaType, "Video") || (x.MediaType == "" && intro.Playable()) {
+			localIntros = append(localIntros, intro)
+		}
+	}
+	return localIntros, nil
+}
+
 // Markers lists an item's intro and credits (GET /MediaSegments/{id}).
 func (c *Client) Markers(ctx context.Context, id string) ([]Marker, error) {
 	var l struct {

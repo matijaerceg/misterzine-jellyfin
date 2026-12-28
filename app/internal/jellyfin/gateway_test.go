@@ -2,6 +2,7 @@ package jellyfin
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,254 @@ func gatewayFor(t *testing.T, c *Client) *Gateway {
 	}
 	t.Cleanup(g.Close)
 	return g
+}
+
+func TestGatewayPrebuffer(t *testing.T) {
+	for _, path := range []string{"/movie.mp4", "/main.m3u8"} {
+		t.Run(path, func(t *testing.T) {
+			var hits atomic.Int32
+			media := strings.Repeat("0123456789", 70000)
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if !strings.Contains(r.Header.Get("Authorization"), `Token="test-token"`) {
+					t.Error("missing media credential")
+				}
+				if r.URL.Path == "/main.m3u8" {
+					io.WriteString(w, "#EXTM3U\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n")
+					return
+				}
+				http.ServeContent(w, r, r.URL.Path, time.Time{}, strings.NewReader(media))
+			}))
+			defer s.Close()
+			store := &MemoryStore{}
+			store.SetCredentials(Credentials{Token: "test-token"})
+			c := New(s.URL, "", "device", store)
+			c.SetHTTPClient(s.Client())
+			g := gatewayFor(t, c)
+			g.Prebuffer(t.Context(), s.URL+path)
+			before := hits.Load()
+			if before == 0 || path == "/main.m3u8" && before != 2 {
+				t.Fatalf("prebuffer made %d requests", before)
+			}
+			fetch := func(raw, rng string) string {
+				t.Helper()
+				req, err := http.NewRequest(http.MethodGet, raw, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Range", rng)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				data, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			local, err := g.URL(s.URL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path == "/main.m3u8" {
+				list := fetch(local, "bytes=0-")
+				local, err = g.URL(s.URL + "/segment.ts")
+				if err != nil || !strings.Contains(list, local) {
+					t.Fatal("the playlist did not use the checked segment URL")
+				}
+			}
+			if got := fetch(local, "bytes=0-"); got != media || hits.Load() != before {
+				t.Fatalf("opening read %d bytes with %d upstream requests", len(got), hits.Load())
+			}
+			if got := fetch(local, "bytes=2-5"); got != "2345" || hits.Load() != before+1 {
+				t.Fatalf("seek returned %q with %d upstream requests", got, hits.Load())
+			}
+		})
+	}
+}
+
+func TestGatewayPrebufferRecoversInterruptedMedia(t *testing.T) {
+	const size = 1 << 20
+	const sent = (512 << 10) + 123
+	media := strings.Repeat("0123456789abcdef", size/16)
+	for _, tc := range []struct {
+		name          string
+		partial       bool
+		invalidResume bool
+	}{
+		{name: "full response"},
+		{name: "partial response", partial: true},
+		{name: "wrong offset", invalidResume: true},
+		{name: "range ignored", invalidResume: true},
+		{name: "changed media", invalidResume: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("ETag", `"movie"`)
+				if requests.Add(1) == 1 {
+					w.Header().Set("Content-Length", fmt.Sprint(size))
+					if tc.partial {
+						w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", size-1, size))
+						w.WriteHeader(http.StatusPartialContent)
+					}
+					io.WriteString(w, media[:sent])
+					return
+				}
+				if got := r.Header.Get("Range"); got != fmt.Sprintf("bytes=%d-%d", sent, size-1) {
+					t.Errorf("resume range %q", got)
+				}
+				if r.Header.Get("If-Range") != `"movie"` {
+					t.Error("missing original validator")
+				}
+				switch tc.name {
+				case "wrong offset":
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", sent-1, size-2, size))
+					w.WriteHeader(http.StatusPartialContent)
+					io.WriteString(w, media[sent-1:size-1])
+					return
+				case "range ignored":
+					io.WriteString(w, media)
+					return
+				case "changed media":
+					w.Header().Set("ETag", `"replacement"`)
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", sent, size-1, size))
+					w.Header().Set("Content-Length", fmt.Sprint(size-sent))
+					w.WriteHeader(http.StatusPartialContent)
+					io.WriteString(w, media[sent:])
+					return
+				}
+				http.ServeContent(w, r, "movie.mp4", time.Time{}, strings.NewReader(media))
+			}))
+			defer server.Close()
+			client := New(server.URL, "", "device", &MemoryStore{})
+			client.SetHTTPClient(server.Client())
+			g := gatewayFor(t, client)
+			g.Prebuffer(t.Context(), server.URL+"/movie.mp4")
+			local, err := g.URL(server.URL + "/movie.mp4")
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, local, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Range", "bytes=0-")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			data, err := io.ReadAll(resp.Body)
+			if requests.Load() != 2 {
+				t.Fatalf("made %d requests, want exactly one retry", requests.Load())
+			}
+			if tc.invalidResume {
+				if err == nil || string(data) != media[:sent] {
+					t.Fatalf("invalid range was appended: %d bytes, %v", len(data), err)
+				}
+				return
+			}
+			if err != nil || string(data) != media {
+				t.Fatalf("resumed read returned %d bytes, %v", len(data), err)
+			}
+		})
+	}
+}
+
+func TestGatewayPrebufferTruncatedChunkedMedia(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush() // start a chunked response without a Content-Length
+		io.WriteString(w, strings.Repeat("x", 512<<10))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler) // disconnect before the terminating chunk
+	}))
+	defer server.Close()
+	client := New(server.URL, "", "device", &MemoryStore{})
+	client.SetHTTPClient(server.Client())
+	g := gatewayFor(t, client)
+	g.Prebuffer(t.Context(), server.URL+"/movie")
+	local, err := g.URL(server.URL + "/movie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, local, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=0-")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	n, err := io.Copy(io.Discard, resp.Body)
+	if n != 512<<10 || err != io.ErrUnexpectedEOF {
+		t.Fatalf("read %d bytes, error %v, want a truncated stream", n, err)
+	}
+	if count, failure := g.Trailing(); count != 1 || failure.Playlist || failure.BeforeMedia {
+		t.Fatalf("trailing failures: %d, last: %+v", count, failure)
+	}
+}
+
+func TestGatewayPrebufferReleasesUpstream(t *testing.T) {
+	for _, rng := range []string{"bytes=0-", "bytes=2-5", ""} {
+		t.Run("range="+rng, func(t *testing.T) {
+			released := make(chan struct{})
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") != "bytes=0-" {
+					w.WriteHeader(http.StatusOK)
+					io.WriteString(w, "fresh response")
+					return
+				}
+				w.Header().Set("Content-Range", "bytes 0-1048575/1048576")
+				w.WriteHeader(http.StatusPartialContent)
+				io.WriteString(w, strings.Repeat("x", 512<<10))
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				close(released)
+			}))
+			defer server.Close()
+			c := New(server.URL, "", "device", &MemoryStore{})
+			c.SetHTTPClient(server.Client())
+			g := gatewayFor(t, c)
+			defer g.Close()
+			g.Prebuffer(t.Context(), server.URL+"/movie")
+			local, err := g.URL(server.URL + "/movie")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, local, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rng != "" {
+				req.Header.Set("Range", rng)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if rng == "bytes=0-" {
+				if resp.StatusCode != http.StatusPartialContent {
+					t.Fatalf("opening status %d", resp.StatusCode)
+				}
+				cancel() // disconnect while the upstream is stalled
+			} else if resp.StatusCode != http.StatusOK {
+				t.Fatalf("unexpected cached partial response for %q", rng)
+			}
+			select {
+			case <-released:
+			case <-time.After(2 * time.Second):
+				t.Fatal("prebuffered request survived the worker disconnect or seek")
+			}
+		})
+	}
 }
 
 func TestGatewayTLSRangeAndCredentials(t *testing.T) {

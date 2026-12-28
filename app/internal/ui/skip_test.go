@@ -122,6 +122,109 @@ func TestSkipButtonsTurnedOff(t *testing.T) {
 	}
 }
 
+func TestSpacePausesOverMarker(t *testing.T) {
+	p, c, sent, now := skipPlaying(t)
+	defer func() { <-p.closePainter(c) }()
+	tickAt(p, c, now)
+	p.Key(input.Event{Key: input.Enter, Keyboard: true, ScanCode: 0x29}, now)
+	if !p.paused || len(*sent) != 1 || (*sent)[0] != "toggle" {
+		t.Fatalf("Space over marker: paused %v, commands %v", p.paused, *sent)
+	}
+}
+
+func TestPauseDuringLocalIntro(t *testing.T) {
+	for _, ev := range []input.Event{
+		{Key: input.Start},
+		{Key: input.Enter, Keyboard: true, ScanCode: 0x29},
+		{Keyboard: true, ScanCode: 0x4D},
+	} {
+		p := waitPlaying(t)
+		p.localIntro = localIntroPlaying
+		c := &coreOSD{}
+		t.Cleanup(func() { <-p.closePainter(c) })
+		var commands []string
+		p.send = func(cmd string) { commands = append(commands, cmd) }
+		now := time.Now()
+		if p.Key(ev, now) || p.paused || len(commands) != 0 {
+			t.Fatalf("pause during startup sent %v for %+v", commands, ev)
+		}
+		tickAt(p, c, now)
+		if p.Key(ev, now) || !p.paused || !p.skipShown(now) {
+			t.Fatalf("pause did not leave Skip available for %+v", ev)
+		}
+		repeat := ev
+		repeat.Repeat = true
+		p.Key(repeat, now)
+		if p.Key(ev, now) || p.paused || strings.Join(commands, ",") != "toggle,toggle" {
+			t.Fatalf("pause and resume for %+v sent %v", ev, commands)
+		}
+	}
+}
+
+func TestSkipButtonOverLocalIntro(t *testing.T) {
+	p := waitPlaying(t)
+	p.localIntro = localIntroPlaying
+	c := &coreOSD{}
+	defer func() { <-p.closePainter(c) }()
+	now := time.Now()
+	p.Tick(now, c, true)
+	if p.skipShown(now) {
+		t.Fatal("skip button appeared while loading")
+	}
+	now = now.Add(SkipHold)
+	tickAt(p, c, now)
+	if p.last != "skip|Skip" {
+		t.Fatalf("first picture showed %q, want the skip button", p.last)
+	}
+	for _, ev := range []input.Event{
+		{Key: input.Enter, Repeat: true},
+		{Key: input.Back, Release: true},
+	} {
+		if p.Key(ev, now) || !p.skipShown(now) {
+			t.Fatalf("unexpected skip action for %+v", ev)
+		}
+	}
+	tickAt(p, c, now.Add(SkipHold))
+	if p.last != "" || p.Key(input.Event{Key: input.Enter}, now.Add(SkipHold)) {
+		t.Fatal("the skip button stayed active past its hold")
+	}
+}
+
+func TestSkipButtonLocalIntroActions(t *testing.T) {
+	newIntro := func() (*Playing, *coreOSD) {
+		p := waitPlaying(t)
+		p.localIntro = localIntroPlaying
+		c := &coreOSD{}
+		t.Cleanup(func() { <-p.closePainter(c) })
+		return p, c
+	}
+	p, c := newIntro()
+	now := time.Now()
+	tickAt(p, c, now)
+	if !keyAt(p, c, input.Enter, now) || p.localIntro != localIntroSkip {
+		t.Fatal("OK did not skip the remaining local intros")
+	}
+
+	p, c = newIntro()
+	tickAt(p, c, now)
+	if keyAt(p, c, input.Back, now) || p.last != "" || p.localIntro != localIntroPlaying {
+		t.Fatal("Back should dismiss the button and keep playing")
+	}
+	if keyAt(p, c, input.Enter, now) || keyAt(p, c, input.Back, now) {
+		t.Fatal("a dismissed button handled OK or Back during the grace period")
+	}
+	if !keyAt(p, c, input.Back, now.Add(BackGrace)) || p.localIntro != localIntroCancel {
+		t.Fatal("Back after dismissal did not stop playback")
+	}
+
+	p, c = newIntro()
+	p.app.Cfg.NoSkipButtons = true
+	tickAt(p, c, now)
+	if p.last != "" || keyAt(p, c, input.Enter, now) {
+		t.Fatal("the disabled button appeared or handled OK")
+	}
+}
+
 func TestSkipButtonsOptionDefaultsOnAndSaves(t *testing.T) {
 	a := cropApp(t)
 	o := NewOptions(a)

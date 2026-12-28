@@ -132,6 +132,7 @@ const (
 	// server closed the small transcode's first connection without a byte
 	// while it was still tearing down the transcoder the core showed no
 	// picture of, so the app opens it once more (smallOpenRetryLocked).
+	workerExitCore           = 3 // the core is unavailable or ownership was lost
 	workerExitOpenFailed     = 4
 	workerExitRefused        = 5 // the core refused the stream
 	workerExitNeedsTranscode = 7 // the pre-check or the watchdog said transcode
@@ -185,7 +186,6 @@ func (s *Session) playbackInfo(ctx context.Context, kbps, offset int, audio, sub
 	if small {
 		force = true
 	}
-	p := s.p
 	s.logf("playback request: offset=%d s cap=%d kbit/s force_transcode=%t small_transcode=%t", offset, kbps, force, small)
 	req := jellyfin.PlaybackRequest{StartSeconds: float64(offset), AudioStream: audio, SubtitleStream: subtitle, MediaSourceID: s.item.SourceID, AlwaysBurnInSubtitleWhenTranscoding: subtitle != "-1"}
 	key := audio + "|" + subtitle
@@ -202,7 +202,7 @@ func (s *Session) playbackInfo(ctx context.Context, kbps, offset int, audio, sub
 		}
 		probe.DeviceProfile, probe.MaxStreamingBitrate = profile, directProbeBitrate
 		decisionStart := time.Now()
-		info, err := p.Client.PlaybackInfo(ctx, s.item.ID, probe)
+		info, err := s.client().PlaybackInfo(ctx, s.item.ID, probe)
 		s.logf("playback decision: stage=probe elapsed_ms=%d success=%t", time.Since(decisionStart).Milliseconds(), err == nil)
 		if err != nil {
 			return nil, err
@@ -256,7 +256,7 @@ func (s *Session) playbackInfo(ctx context.Context, kbps, offset int, audio, sub
 	}
 	req.DeviceProfile, req.MaxStreamingBitrate, req.ForceTranscode = profile, playbackDeviceProfile(kbps, small).MaxStreamingBitrate, true
 	decisionStart := time.Now()
-	info, err := p.Client.PlaybackInfo(ctx, s.item.ID, req)
+	info, err := s.client().PlaybackInfo(ctx, s.item.ID, req)
 	s.logf("playback decision: stage=transcode elapsed_ms=%d success=%t", time.Since(decisionStart).Milliseconds(), err == nil)
 	if err != nil {
 		return nil, err
@@ -548,10 +548,11 @@ func (s *Session) restartLocked(wait time.Duration, why string, args ...any) {
 	s.logf(why, append(args, ps.Position)...)
 	if started && ps.PlaySessionID != "" {
 		// end the stream's play session; the transcode reports its own start
+		client := s.client()
 		if s.async {
-			s.p.reportAsync(func() { _ = s.p.Client.ReportStopped(context.Background(), ps) }, false)
+			s.p.reportAsync(func() { _ = client.ReportStopped(context.Background(), ps) }, false)
 		} else {
-			_ = s.p.Client.ReportStopped(context.Background(), ps)
+			_ = client.ReportStopped(context.Background(), ps)
 		}
 	}
 	_ = os.Remove(s.p.Status)

@@ -175,7 +175,8 @@ package uses the documented ones, passing `userId` as a query parameter:
 | Next up | `GET /Shows/NextUp?userId=&enableResumable=false` | |
 | Recently added | `GET /Items/Latest?userId=&parentId=&limit=` (bare JSON array) | `/Users/{id}/Items/Latest` |
 | Search | `GET /Items?searchTerm=&includeItemTypes=Movie,Series&recursive=true` | |
-| Intro/credits | `GET /MediaSegments/{id}?includeSegmentTypes=Intro&includeSegmentTypes=Outro` | |
+| Intros/credits | `GET /MediaSegments/{id}?includeSegmentTypes=Intro&includeSegmentTypes=Outro` | |
+| Local Intros | `GET /Items/{id}/Intros?userId=` | `/Users/{id}/Items/{itemId}/Intros` |
 | Theme | `GET /Items/{id}/ThemeSongs?inheritFromParent=true`, then `GET /Audio/{songId}/stream?static=true` | |
 | Watched | `POST` / `DELETE /UserPlayedItems/{id}?userId=` | `/Users/{id}/PlayedItems/{id}` |
 | Clear resume | `POST /UserItems/{id}/UserData?userId=` `{"PlaybackPositionTicks":0}` | |

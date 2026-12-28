@@ -26,6 +26,7 @@ type Config struct {
 	Progressive        bool     `json:"progressive"`              // legacy 480p choice; now only picks the calibration's line ends
 	FourThree          bool     `json:"only_4x3"`                 // hide media wider than 4:3
 	NoAutoplay         bool     `json:"no_autoplay"`              // do not run on to the next episode
+	PlayLocalIntros    bool     `json:"pre_rolls,omitempty"`      // play Jellyfin's intro clips before a title
 	NoSkipButtons      bool     `json:"no_skip_buttons"`          // no Skip intro / Skip credits button over the markers
 	Bitrate            int      `json:"bitrate"`                  // transcode cap in kbit/s; 0 is the default
 	NoDirectPlay       bool     `json:"no_direct_play,omitempty"` // every stream is a server transcode, even a file the decoder could play as stored
